@@ -24,7 +24,7 @@ use rune::Waker;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::protocol::{self, PrinterState, WIDTH_BYTES};
+use crate::protocol::{self, PrinterState};
 
 /// What the printer is called on screen. The device itself only says `APRT D1S`.
 pub const NAME: &str = "Tronic 5890";
@@ -47,10 +47,15 @@ const EMPTY_PAUSE: Duration = Duration::from_millis(50);
 /// The rhythm proven on paper: this many bands straight away, then one every [`BAND_PAUSE`]...
 const FIRST_BANDS: usize = 4;
 const BAND_PAUSE: Duration = Duration::from_millis(250);
-/// ...and never more than this many bytes waiting inside the printer, which burns about
-/// [`LINES_PER_SECOND`].
-const MAX_WAITING: f64 = 8500.0;
-const LINES_PER_SECOND: f64 = 54.0;
+/// ...and never more than about this many lines (8.5 KB) waiting inside the printer. Sending too
+/// slowly is no safer: when its memory runs dry the paper stops, which leaves a white line.
+const MAX_WAITING_LINES: usize = 177;
+/// How fast a band is taken to burn. The same photo had white lines at 54 and none at 80. A band
+/// that is mostly black keeps the older, slower figure: the faster one is not proven on those.
+const LINES_PER_SECOND: f64 = 80.0;
+const DARK_LINES_PER_SECOND: f64 = 54.0;
+/// The share of black dots from which a band counts as mostly black.
+const DARK_SHARE: f64 = 0.6;
 /// How long the printer gets to finish after the last byte was sent.
 const FINISH_LIMIT: Duration = Duration::from_secs(30);
 /// How many times the state is asked before giving up on a printer that does not answer.
@@ -365,23 +370,41 @@ fn tickets(job: &[Vec<u8>]) -> Vec<&[Vec<u8>]> {
     starts.windows(2).map(|w| &job[w[0]..w[1]]).filter(|t| !t.is_empty()).collect()
 }
 
+/// How long the printer is taken to need for one raster band.
+fn burn_time(band: &[u8]) -> Duration {
+    let dots = &band[protocol::BAND_HEADER..];
+    let black: u32 = dots.iter().map(|b| b.count_ones()).sum();
+    let dark = f64::from(black) >= DARK_SHARE * (dots.len() * 8) as f64;
+    let speed = if dark { DARK_LINES_PER_SECOND } else { LINES_PER_SECOND };
+    Duration::from_secs_f64(protocol::band_lines(band) as f64 / speed)
+}
+
 /// Send one ticket at the pace the printer burns it, then wait until it says it is done. `sent` is
 /// told the size of every write. Each command is one write: nothing is cut into packets.
 fn print_ticket(port: &mut dyn Port, clock: &dyn Clock, ticket: &[Vec<u8>], sent: &mut dyn FnMut(usize)) -> Result<(), String> {
     let mut start = Duration::ZERO;
     let mut next = Duration::ZERO;
-    let (mut bands, mut raster) = (0usize, 0usize);
+    let mut bands = 0usize;
+    // The bands taken to be still inside the printer, and how long the ones before them took.
+    let mut inside: VecDeque<(usize, Duration)> = VecDeque::new();
+    let (mut waiting, mut burnt) = (0usize, Duration::ZERO);
     for cmd in ticket {
         if protocol::is_band(cmd) {
-            raster += protocol::band_lines(cmd) * WIDTH_BYTES;
+            let lines = protocol::band_lines(cmd);
+            inside.push_back((lines, burn_time(cmd)));
+            waiting += lines;
+            while waiting > MAX_WAITING_LINES {
+                let Some((lines, time)) = inside.pop_front() else { break };
+                waiting -= lines;
+                burnt += time;
+            }
             let now = clock.now();
             if bands == 0 {
                 start = now;
             }
             if bands >= FIRST_BANDS {
                 next = (next + BAND_PAUSE).max(now);
-                let ahead = (raster as f64 - MAX_WAITING) / (LINES_PER_SECOND * WIDTH_BYTES as f64);
-                next = next.max(start + Duration::from_secs_f64(ahead.max(0.0)));
+                next = next.max(start + burnt);
                 clock.sleep(next.saturating_sub(now));
             } else {
                 next = now;
@@ -635,7 +658,7 @@ pub mod fake {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Bus, Clock, LINES_PER_SECOND, Port};
+    use super::{Bus, Clock, LINES_PER_SECOND, Port, burn_time};
     use crate::protocol;
 
     const PATH: &str = "pretend printer";
@@ -693,9 +716,8 @@ pub mod fake {
             !self.unplugged && self.clock.now() >= self.appears_at
         }
 
-        fn burn(&mut self, lines: usize) {
-            let from = self.busy_until.max(self.clock.now());
-            self.busy_until = from + Duration::from_secs_f64(lines as f64 / LINES_PER_SECOND);
+        fn burn(&mut self, time: Duration) {
+            self.busy_until = self.busy_until.max(self.clock.now()) + time;
         }
 
         fn take(&mut self, data: &[u8]) {
@@ -704,12 +726,12 @@ pub mod fake {
             }
             if protocol::is_band(data) {
                 self.bands += 1;
-                self.burn(protocol::band_lines(data));
+                self.burn(burn_time(data));
                 if self.dies_after_bands.is_some_and(|n| self.bands >= n) {
                     self.unplugged = true;
                 }
             } else if let [0x1B, 0x4A, dots] = data {
-                self.burn(usize::from(*dots));
+                self.burn(Duration::from_secs_f64(f64::from(*dots) / LINES_PER_SECOND));
             } else if !self.mute {
                 let printing = u8::from(self.busy_until > self.clock.now());
                 if data == protocol::QUERY_STATE {
@@ -931,23 +953,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_long_ticket_never_piles_up_inside_the_printer() {
+    /// When each band of a long ticket made of `dots` was sent.
+    fn band_times(dots: u8) -> Vec<Duration> {
+        let mut job = ticket(24 * 100);
+        for band in job.iter_mut().filter(|c| protocol::is_band(c)) {
+            band[protocol::BAND_HEADER..].fill(dots);
+        }
         let mut rig = settled();
-        assert!(rig.cmds.send(Cmd::Print(ticket(24 * 100))).is_ok());
+        assert!(rig.cmds.send(Cmd::Print(job)).is_ok());
         rig.run(SEC);
         assert_eq!(rig.heard(), ["done"]);
-        let bands: Vec<(Duration, usize)> =
-            rig.received().into_iter().filter(|(_, c)| protocol::is_band(c)).map(|(t, c)| (t, c.len() - protocol::BAND_HEADER)).collect();
-        let start = bands[0].0;
-        let mut total = 0.0;
-        for (t, len) in &bands {
-            total += *len as f64;
-            let waiting = total - (*t - start).as_secs_f64() * LINES_PER_SECOND * WIDTH_BYTES as f64;
-            assert!(waiting <= MAX_WAITING + 1.0, "{waiting:.0} bytes waiting after {total:.0}");
+        rig.received().into_iter().filter(|(_, c)| protocol::is_band(c)).map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn a_long_ticket_never_piles_up_inside_the_printer_nor_runs_it_dry() {
+        for (dots, speed) in [(0x11, LINES_PER_SECOND), (0xFF, DARK_LINES_PER_SECOND)] {
+            let at = band_times(dots);
+            assert_eq!(at.len(), 100);
+            for (i, t) in at.iter().enumerate() {
+                let burnt = (*t - at[0]).as_secs_f64() * speed;
+                let waiting = (24 * (i + 1)) as f64 - burnt;
+                assert!(waiting <= MAX_WAITING_LINES as f64 + 1.0, "{waiting:.0} lines waiting after band {i}");
+                assert!(waiting >= 24.0, "dry before band {i}");
+            }
         }
-        let took = (bands[bands.len() - 1].0 - start).as_secs_f64();
-        assert!(took > 96.0 * BAND_PAUSE.as_secs_f64(), "the brake is slower than the plain rhythm: {took:.1} s");
     }
 
     #[test]
