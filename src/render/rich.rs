@@ -1,8 +1,7 @@
 //! Text the way a word processor sets it: a list of paragraphs, each with its own typeface, size,
 //! weight, alignment and colour (black on white, or white on a black band).
 
-// The window does not offer this yet; the jobs and the tests are the first users.
-#![allow(dead_code)]
+use std::ops::Range;
 
 use super::attach::{self, Attached, QrAttach};
 use super::draw;
@@ -146,7 +145,14 @@ fn negative(b: &Bitmap) -> Bitmap {
 
 /// The paragraphs one under the other, `width` dots wide. Neighbours of the same colour join
 /// without a seam, so several inverted ones make a single black band.
+#[cfg(test)]
 pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
+    Ok(paragraphs_mapped(width, list)?.0)
+}
+
+/// [`paragraphs`], and the rows each one takes on the ticket, so that a press on the paper finds
+/// the paragraph under it.
+fn paragraphs_mapped(width: usize, list: &[Paragraph]) -> Result<(Bitmap, Vec<Range<usize>>), String> {
     if list.iter().all(|p| p.text.trim().is_empty()) {
         return Err("nothing to print".into());
     }
@@ -154,24 +160,39 @@ pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
         return Err(format!("{} paragraphs are too many for one ticket (at most {MAX_PARAGRAPHS})", list.len()));
     }
     let mut parts = Vec::with_capacity(list.len());
+    let mut rows = Vec::with_capacity(list.len());
+    let mut y = 0;
     for (i, p) in list.iter().enumerate() {
         let edge = |other: Option<&Paragraph>| if other.is_none_or(|o| o.invert != p.invert) { BAND_PAD } else { 0 };
         let above = edge(i.checked_sub(1).and_then(|k| list.get(k)));
         let below = edge(list.get(i + 1));
         let ink = draw::pad(&p.ink(width)?, above, below);
+        rows.push(y..y + ink.height);
+        y += ink.height;
         parts.push(if p.invert { negative(&ink) } else { ink });
     }
-    Ok(super::stack(&parts, 0))
+    Ok((super::stack(&parts, 0), rows))
 }
 
 /// The paragraphs, with a code joined to them when one is given. Beside a code they are set in the
 /// width it leaves. With a code, there may be no text at all.
 pub fn paragraphs_with_qr(list: &[Paragraph], qr: Option<&QrAttach>) -> Result<Attached, String> {
+    Ok(paragraphs_with_qr_mapped(list, qr)?.0)
+}
+
+/// [`paragraphs_with_qr`], and where each paragraph landed on the ticket: its columns and its
+/// rows. There are none when there is no text at all.
+pub fn paragraphs_with_qr_mapped(list: &[Paragraph], qr: Option<&QrAttach>) -> Result<(Attached, Vec<(Range<usize>, Range<usize>)>), String> {
     let width = attach::content_width(qr)?;
-    let Some(qr) = qr else { return Ok(Attached { bitmap: paragraphs(width, list)?, content: (0, 0), qr: None }) };
     let blank = list.iter().all(|p| p.text.trim().is_empty());
-    let content = if blank { Bitmap::blank_at(width, 0) } else { paragraphs(width, list)? };
-    attach::attach_qr(&content, qr)
+    let (content, rows) = if blank && qr.is_some() { (Bitmap::blank_at(width, 0), Vec::new()) } else { paragraphs_mapped(width, list)? };
+    let out = match qr {
+        Some(qr) => attach::attach_qr(&content, qr)?,
+        None => Attached { bitmap: content, content: (0, 0), qr: None },
+    };
+    let (dx, dy) = out.content;
+    let spots = rows.into_iter().map(|r| (dx..dx + width, r.start + dy..r.end + dy)).collect();
+    Ok((out, spots))
 }
 
 #[cfg(test)]
@@ -262,6 +283,25 @@ mod tests {
             assert!(paragraphs_with_qr(&[], Some(&qr)).is_ok(), "a code alone");
         }
         assert_eq!(paragraphs_with_qr(&hello(), None).unwrap().bitmap, paragraphs(WIDTH_DOTS, &hello()).unwrap());
+    }
+
+    #[test]
+    fn every_paragraph_says_where_it_landed() {
+        let (out, spots) = paragraphs_with_qr_mapped(&hello(), None).unwrap();
+        assert_eq!(spots.len(), hello().len());
+        assert_eq!((spots[0].1.start, spots.last().unwrap().1.end), (0, out.bitmap.height));
+        assert!(spots.windows(2).all(|w| w[0].1.end == w[1].1.start), "one under the other: {spots:?}");
+        assert!(spots.iter().all(|(x, _)| *x == (0..WIDTH_DOTS)));
+
+        // A code above moves them down, a code on the left moves them right.
+        let above = QrAttach { place: attach::QrPlace::Above, ..QrAttach::new("hi") };
+        let (out, spots) = paragraphs_with_qr_mapped(&hello(), Some(&above)).unwrap();
+        assert_eq!(spots[0].1.start, out.content.1);
+        assert!(spots[0].1.start > 0);
+        let left = QrAttach { place: attach::QrPlace::Left, ..QrAttach::new("hi") };
+        let (_, spots) = paragraphs_with_qr_mapped(&hello(), Some(&left)).unwrap();
+        assert!(spots[0].0.start > 0 && spots[0].0.end == WIDTH_DOTS);
+        assert!(paragraphs_with_qr_mapped(&[], Some(&above)).unwrap().1.is_empty());
     }
 
     #[test]

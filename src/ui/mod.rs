@@ -2,6 +2,8 @@
 //! themes when it is open, a slim rail of modes down the left edge when it is shut.
 
 mod ghost;
+mod qr;
+mod rich;
 mod write;
 
 pub(crate) use ghost::*;
@@ -624,7 +626,7 @@ fn font_preview(s: &App, choice: FontChoice) -> Option<rune::Image> {
 /// instead of pretending to be "Old English". The marker is the same as every other choice: a
 /// 2 pt accent border and a heavier name, never colour alone (TP-84b).
 fn font_picker(s: &App) -> El {
-    let current = s.text_opts.font;
+    let current = s.pen().font;
     let mut chips = row().key("font-chips").w_full().gap(FONT_CHIP_GAP).flex_wrap();
     for choice in FontChoice::ALL {
         let on = choice == current;
@@ -656,10 +658,7 @@ fn font_picker(s: &App) -> El {
                 .font(if on { rune::TextStyle::new(12.0, 600.0) } else { type_::LABEL })
                 .color(ink()),
         );
-        chips = chips.child(chip.on_press(move |s: &mut App| {
-            s.text_opts.font = choice;
-            s.touch();
-        }));
+        chips = chips.child(chip.on_press(move |s: &mut App| s.restyle(|p| p.font = choice)));
     }
     col()
         .w_full()
@@ -676,34 +675,35 @@ fn font_picker(s: &App) -> El {
 /// The Text settings, on the strip under the paper. Font, size, alignment and white on black
 /// only dress a plain sheet; a themed ticket draws its own type, so its line is a reminder of
 /// what the theme is for instead. The profile picture a theme asks for (the tweet) rides along.
+///
+/// On a sheet styled line by line the same controls work on the picked line. The font list comes
+/// last: it is the tall one, and the short controls must not hide under it.
 fn text_settings(s: &App) -> El {
-    let o = s.text_opts;
+    let o = s.pen();
     let mut out = row().w_full().gap(STRIP_GAP).center_y().flex_wrap();
     if s.theme == Theme::Plain {
         let size_ix = [22.0, 32.0, 48.0, 72.0].iter().position(|p| *p == o.px).unwrap_or(1);
         let align_ix = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == o.align).unwrap_or(0);
-        out = out
-            .child(strip_item("Font", font_picker(s), true))
-            .child(strip_item(
+        out = out.child(rich::lines_section(s));
+        out = if s.styles_lines() {
+            out.child(rich::size_stepper(s)).child(strip_switch("Bold", o.bold, |s: &mut App| s.restyle(|p| p.bold = !p.bold)))
+        } else {
+            out.child(strip_item(
                 "Size",
-                choice_fit(&["S", "M", "L", "XL"], Some(size_ix), |s, i| {
-                    s.text_opts.px = [22.0, 32.0, 48.0, 72.0][i];
-                    s.touch();
-                }),
+                choice_fit(&["S", "M", "L", "XL"], Some(size_ix), |s, i| s.restyle(|p| p.px = [22.0, 32.0, 48.0, 72.0][i])),
                 true,
             ))
+        };
+        out = out
             .child(strip_item(
                 "Align",
                 choice_fit(&["Left", "Center", "Right"], Some(align_ix), |s, i| {
-                    s.text_opts.align = [Align::Left, Align::Center, Align::Right][i];
-                    s.touch();
+                    s.restyle(|p| p.align = [Align::Left, Align::Center, Align::Right][i]);
                 }),
                 true,
             ))
-            .child(ink_control(s, o.invert, |s: &mut App, white_on_black| {
-                s.text_opts.invert = white_on_black;
-                s.touch();
-            }));
+            .child(ink_control(s, o.invert, |s: &mut App, white_on_black| s.restyle(|p| p.invert = white_on_black)))
+            .child(strip_item("Font", font_picker(s), true));
     } else {
         out = out.child(text(s.theme.tagline().to_string()).font(type_::LABEL).color(dim()).truncate());
     }
@@ -1949,46 +1949,60 @@ fn themes_panel(s: &App) -> El {
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
-/// The right zone of the scene: the mode's settings, then
-/// density, copies and paper, one under the other. Always built — the settings belong to the
-/// page, not to the drawer of galleries — so the stage keeps its counterpart on the right
-/// whether the drawer is open or not. No scroll: the column is short enough at the smallest
-/// window, and a scrolling child of a full-height column settles at its foot instead of its top.
-fn section(s: &App, title: &str, which: RightSection, body: El) -> El {
+/// The room a section's controls have across: the column without its padding and the card's.
+const SECTION_W: f32 = SETTINGS_PANEL_W - 2.0 * PAD - 2.0 * CARD_PAD;
+
+/// One card of the right zone of the scene: the mode's settings, the QR code, then density, copies
+/// and paper, one under the other. Always built — the settings belong to the page, not to the
+/// drawer of galleries — so the stage keeps its counterpart on the right whether the drawer is open
+/// or not. `extra` sits in the card's head, beside the caret, open or shut.
+///
+/// The open card gives way when the column is too short for it: its body scrolls, and the heads of
+/// the other cards stay in sight under it. The body reaches into the card's right padding, so its
+/// scroll bar never lies over a control.
+fn section(s: &App, title: &str, which: RightSection, extra: Option<El>, body: El) -> El {
     let open = s.right_open == Some(which);
     let key = match which {
         RightSection::Theme => "right-caret-theme",
+        RightSection::Qr => "right-caret-qr",
         RightSection::Print => "right-caret-print",
         RightSection::App => "right-caret-app",
     };
-    card(
-        col()
-            .w_full()
-            .gap(ROW_GAP)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .child(caption(title).grow(1.0).min_w(0.0))
-                    .child(caret(open, key, move |s: &mut App| s.toggle_right(which))),
-            )
-            .child(if open { body } else { col() }),
-    )
+    let mut head = row().w_full().center_y().gap(8.0).child(caption(title).grow(1.0).min_w(0.0));
+    if let Some(extra) = extra {
+        head = head.child(extra);
+    }
+    let inner = col().w_full().gap(ROW_GAP).child(head.child(caret(open, key, move |s: &mut App| s.toggle_right(which))));
+    if !open {
+        return card(inner.child(col()));
+    }
+    let body = col()
+        .key(format!("{key}-body"))
+        .w(SECTION_W + CARD_PAD)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().w(SECTION_W).child(body));
+    card(inner.child(body.scroll_bar(kit())).shrink().min_h(0.0)).shrink().min_h(0.0)
 }
 
 fn right_panels(s: &App) -> El {
-    col()
+    let mut panels = col()
         .key("right-panels")
         .w(SETTINGS_PANEL_W)
         .h_full()
         .padding(PAD)
         .gap(SECTION_GAP)
         .justify_start()
-        .child(section(s, "Theme settings", RightSection::Theme, settings_strip(s)).key("settings-card"))
-        .child(section(s, "Print settings", RightSection::Print, print_options(s)))
+        .child(section(s, "Theme settings", RightSection::Theme, None, settings_strip(s)).key("settings-card"));
+    // The Codes tab makes a code by itself; here one is joined to a written ticket.
+    if s.mode == Mode::Text {
+        panels = panels.child(section(s, "QR code", RightSection::Qr, Some(qr::qr_switch(s)), qr::qr_panel(s)).key("qr-card"));
+    }
+    panels
+        .child(section(s, "Print settings", RightSection::Print, None, print_options(s)))
         .child(
-            section(s, "App settings", RightSection::App, col().w_full().gap(ROW_GAP)
+            section(s, "App settings", RightSection::App, None, col().w_full().gap(ROW_GAP)
                 .child(field("Colour", palette_chips(s)))
                 // The row's left label names the section; the switch keeps "FX" only as its
                 // accessible name (hide_label leaves that in place) so it is not written twice.
@@ -2293,9 +2307,8 @@ fn title_card(s: &App, fit: f32) -> El {
     // The favourite star only makes sense in Text mode: other modes print a ready-made ticket,
     // there is no theme to favourite there.
     if s.mode == Mode::Text {
-        // No 36 pt overlay here: the Reset button is a child of this same 28 pt row and sits at
-        // [629, 110, 59, 24] while the star is at [616, 114.5, 13, 15]. A centred 36 pt hit box
-        // would span the Reset button and swallow its press. Measured exception, see TP-173 tests.
+        // No 36 pt overlay here: Reset stands right beside the star, and a centred 36 pt hit box
+        // would come too close to its press. Measured exception, see TP-173 tests.
         head = head.child(
             row()
                 .key("stage-fav")
@@ -2307,14 +2320,15 @@ fn title_card(s: &App, fit: f32) -> El {
                 .center()
                 .fill(if fav { amber().alpha(0.18) } else { Color::WHITE.alpha(0.04) })
                 .on_press(move |s: &mut App| s.toggle_fav_theme(theme))
-                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() }))
-                .child(
-                    Button::new("Reset")
-                        .variant(ButtonVariant::Ghost)
-                        .help("Clear everything written on this ticket")
-                        .on_press(move |s: &mut App| s.reset_writing())
-                        .build(kit()),
-                ),
+                .child(text(if fav { "★" } else { "☆" }).font(type_::LABEL).color(if fav { amber() } else { dim() })),
+        );
+        head = head.child(
+            Button::new("Reset")
+                .variant(ButtonVariant::Ghost)
+                .help("Clear everything written on this ticket")
+                .on_press(move |s: &mut App| s.reset_writing())
+                .build(kit())
+                .key("stage-reset"),
         );
     }
     let sub = row()
@@ -2456,7 +2470,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // but always outside the ticket's rectangle, so no ink is covered. A turned ticket lies across
     // the stage and leaves it no room; a stage too narrow for every spot simply goes without.
     // His room is not the stage's box any more but the window below the top bar (`WindowRoom`,
-    // read by `view`): the layer built here is pinned over the whole scene by `view`, after it.
+    // read by `view`): the ghost built here is added over the whole scene by `view`, after it.
     let mut tk: Option<El> = None;
     if has_paper && !turned && !armed {
         if let (Some(sw), Some(dh), Some(wr)) = (stage_w, drop_h, tk_room) {
@@ -2497,11 +2511,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
                 GhostPlace::Face((x, y)) => Some((ghost_flying(s, gaze, None, (x, y), room, (GHOST_BODY_W, GHOST_BODY_H)), x, y)),
                 GhostPlace::Hidden => None,
             };
-            tk = flying.map(|(ghost, x, y)| {
-                el().key("tk-room")
-                    .pin(Some(0.0), Some(top), Some(0.0), Some(0.0))
-                    .child(ghost.pin(Some(x), Some(y), None, None))
-            });
+            // Pinned to the window by itself, in window points like `room`: a see-through layer the
+            // size of the room round it would be the topmost thing over the paper and the settings.
+            tk = flying.map(|(ghost, x, y)| ghost.pin(Some(x), Some(y), None, None));
         }
     }
     if armed {
@@ -2671,8 +2683,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Pictures dropped on the window from another app: shown here, ready to print.
         .on_drop_files(|s: &mut App, files, _| s.drop_files(files))
         .on_pointer_move(|s: &mut App, p| s.pointer_at = Some((p.x, p.y)));
-    // TK over the whole room below the top bar — over the panels and the stage alike, so his
-    // layer is added after the scene; the picture being dragged rides above him, as ever.
+    // TK may stand anywhere below the top bar — over the panels and the stage alike — so he is
+    // added after the scene; the picture being dragged rides above him, as ever.
     if let Some(tk) = tk {
         body = body.child(tk);
     }

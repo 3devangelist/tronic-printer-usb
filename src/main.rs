@@ -318,6 +318,38 @@ fn scene_app_settings(s: &mut App) {
     s.right_open = Some(RightSection::App);
 }
 
+/// A name badge written line by line: three lines on one black band, each with its own typeface and
+/// size, and the name picked in the list of lines.
+fn scene_label_lines(s: &mut App) {
+    use render::FontChoice::{Impact, Sans, Script};
+    scene_online(s);
+    s.set_theme(render::Theme::Plain);
+    s.text = rune::TextEdit::new("HELLO WORLD\nmy name is\nAlex");
+    s.toggle_lines();
+    for (i, (font, points)) in [(Impact, 26.0), (Sans, 13.0), (Script, 44.0)].into_iter().enumerate() {
+        s.pick_line(i);
+        s.restyle(|p| {
+            p.font = font;
+            p.px = render::rich::points_to_dots(points);
+            p.align = render::Align::Center;
+            p.invert = true;
+        });
+    }
+    s.refresh();
+}
+
+/// A label with a QR code beside its text, and the QR card open.
+fn scene_label_qr(s: &mut App) {
+    scene_online(s);
+    s.set_theme(render::Theme::Plain);
+    s.text = rune::TextEdit::new("Tools\nShelf 4\nBox 12");
+    s.toggle_qr();
+    s.qr.data = rune::TextEdit::new("example.com/box/12");
+    s.qr.place = render::attach::QrPlace::Right;
+    s.qr.caption = rune::TextEdit::new("What is inside");
+    s.refresh();
+}
+
 /// Two pictograms on a composed Plain ticket, with the Theme settings card beside it. The right
 /// panel is always built in Text mode and starts open on Theme, so the pictogram chips — with the
 /// chosen one lit coral — are already on screen; the left drawer only folds the gallery rail.
@@ -578,7 +610,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((1140.0, 640.0)),
         setup: Some(setup),
         poll: Some(poll),

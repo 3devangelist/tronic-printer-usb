@@ -242,7 +242,10 @@ pub fn train(c: &Ctx) -> R {
     let tear_y = p.height();
     p.gap(10);
     let data = format!("TRONIC-TRAIN|{reference}|{from}>{to}|{dep}|{seat}|{name}");
-    p.push(render::code(&data, CodeOpts { kind: CodeKind::Qr, caption: false, ..CodeOpts::default() })?);
+    // Names too long for a code that scans leave the ticket without one, never without a ticket.
+    if let Ok(code) = render::code(&data, CodeOpts { kind: CodeKind::Qr, caption: false, ..CodeOpts::default() }) {
+        p.push(code);
+    }
     p.text(&format!("Reference  {reference}"), FontChoice::Typewriter, 28.0, Align::Center)?;
     p.gap(4);
     p.text("A presenter a bord, sur telephone ou imprime.", FontChoice::Sans, 18.0, Align::Center)?;

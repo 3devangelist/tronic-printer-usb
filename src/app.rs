@@ -20,6 +20,8 @@ use crate::update::Update;
 use crate::usb::{self, Cmd, DeviceInfo, Event};
 use crate::voice;
 
+pub mod sticker;
+
 /// The app's name, on the window, in the tray and wherever it introduces itself. Not the original
 /// app's: both can be installed, and open, on the same PC.
 pub const APP_NAME: &str = "Tronic Printer USB";
@@ -98,6 +100,8 @@ impl Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RightSection {
     Theme,
+    /// The QR code joined to the ticket (Text tab only).
+    Qr,
     Print,
     App,
 }
@@ -251,6 +255,16 @@ pub struct App {
     pub space_after: u8,
     pub text: TextEdit,
     pub text_opts: TextOpts,
+    /// The plain sheet is written line by line, each with its own look, instead of all at once in
+    /// `text`. The lines stay here while it is off (see `sticker`).
+    pub lines_on: bool,
+    pub lines: Vec<sticker::Line>,
+    /// The picked line: the one being typed, and the one the type controls change.
+    pub line_at: usize,
+    /// The QR code to join to the ticket, as filled in on its card.
+    pub qr: sticker::QrCard,
+    /// Why the card has no code to print yet, as of the last `refresh`.
+    pub qr_error: Option<String>,
     /// How the text is dressed, and the little form that theme asks for.
     pub theme: Theme,
     /// The ornament drawn on the finished ticket, after the theme. `None` means no frame: the
@@ -393,6 +407,11 @@ impl Default for App {
             space_after: 0,
             text: TextEdit::new(""),
             text_opts: TextOpts::default(),
+            lines_on: false,
+            lines: Vec::new(),
+            line_at: 0,
+            qr: sticker::QrCard::default(),
+            qr_error: None,
             theme: Theme::Plain,
             frame: None,
             icon: String::new(),
@@ -582,15 +601,16 @@ impl App {
     pub fn compose(&self) -> Result<Bitmap, String> {
         match self.mode {
             Mode::Text => {
-                let body = self.text.display().0;
-                if self.theme == Theme::Plain && body.trim().is_empty() {
+                if self.shows_blank_sheet() {
                     // Plain has no frame, so an empty box would leave the stage with only the
                     // ghost: no paper to click on. Keep a short blank sheet instead. Printing it
                     // is still refused by `print` (and by `jobs`), so this is a surface to write
                     // on, not a ticket.
                     return Ok(self.blank_sheet());
                 }
-                Ok(self.with_icon(render::themed(self.theme, &body, &self.theme_fields(), self.text_opts)?))
+                // A code that cannot be made leaves the ticket as it is; `print` says why.
+                let qr = self.qr_state().unwrap_or_default();
+                Ok(self.with_icon(self.draw_ticket(&self.theme_fields(), qr.as_ref())?.0))
             }
             // The other tabs have nothing to draw either: a blank sheet keeps paper on the stage
             // (and the ghost round it) instead of an empty hole. `can_print` and `print` refuse
@@ -794,11 +814,16 @@ impl App {
         self.touch();
     }
 
-    /// Clear everything written on this ticket: close any open box, drop the form's values and
-    /// the body left on this theme, and show the theme's example again.
+    /// Clear everything written on this ticket: close any open box, drop the form's values, the
+    /// lines, the QR code and the body left on this theme, and show the theme's example again.
     pub fn reset_writing(&mut self) {
         self.editing = None;
         self.edit_room = None;
+        self.qr = sticker::QrCard::default();
+        if self.styles_lines() {
+            self.lines.clear();
+            self.lines_on = false;
+        }
         self.theme_edits.clear();
         self.theme_bodies.remove(self.theme.id());
         self.text = TextEdit::new(self.theme.sample());
@@ -884,6 +909,8 @@ impl App {
                 .collect(),
             form_shuffle: self.form_shuffle,
             closing_line: self.closing_line,
+            lines: self.lines_to_preset(),
+            qr: self.qr.to_preset(),
         };
         match self.preset_index(name) {
             Some(i) => self.presets[i] = preset,
@@ -939,6 +966,8 @@ impl App {
         self.icon = self.placements.last().map(|p| p.name.clone()).unwrap_or_default();
         self.form_shuffle = preset.form_shuffle;
         self.closing_line = preset.closing_line;
+        self.lines_from_preset(&preset.lines);
+        self.qr = sticker::QrCard::from_preset(preset.qr.as_ref());
         // A ticket put back from a name is a fresh ticket: no box left open over its ink.
         self.editing = None;
         self.edit_room = None;
@@ -1005,7 +1034,18 @@ impl App {
             if let (true, Some(key)) = (self.theme.is_form(), self.editing) {
                 fields.insert("_editing".into(), key.to_string());
             }
-            if let Ok((bitmap, regions)) = render::themed_mapped(self.theme, &self.text.display().0, &fields, self.text_opts) {
+            let qr = match self.qr_state() {
+                Ok(qr) => {
+                    self.qr_error = None;
+                    qr
+                }
+                // The ticket is shown without the code; the card says what is missing.
+                Err(e) => {
+                    self.qr_error = Some(e);
+                    None
+                }
+            };
+            if let Ok((bitmap, regions)) = self.draw_ticket(&fields, qr.as_ref()) {
                 self.regions = regions;
                 // The preview and the print read this bitmap, not `compose`, so the pictogram
                 // belongs here too — on a row below the drawing, never over its ink.
@@ -1036,14 +1076,18 @@ impl App {
         }
         // The blank sheets come from `compose`, not from a theme, so nothing marked their inside
         // as writable. Plain is all body; an empty Codes sheet is all code text.
-        let blank_plain = self.mode == Mode::Text
-            && self.theme == Theme::Plain
-            && self.text.display().0.trim().is_empty();
+        let blank_plain = self.mode == Mode::Text && self.shows_blank_sheet();
         let blank_code = self.mode == Mode::Codes && self.code_text.display().0.trim().is_empty();
         if blank_plain || blank_code {
             if let Ok(sheet) = &self.composed {
-                let key = if blank_code { "_code" } else { "body" };
-                self.regions.push(render::Region { key: key.into(), x0: 0, x1: protocol::WIDTH_DOTS, y0: 0, y1: sheet.height });
+                let key = if blank_code {
+                    "_code".to_string()
+                } else if self.styles_lines() {
+                    format!("{}{}", sticker::LINE_KEY, self.line_at)
+                } else {
+                    "body".to_string()
+                };
+                self.regions.push(render::Region { key, x0: 0, x1: protocol::WIDTH_DOTS, y0: 0, y1: sheet.height });
             }
         }
         self.preview_cropped = false;
@@ -1096,7 +1140,8 @@ impl App {
     /// The parts of the ticket that cannot be written on in the preview (the theme draws them in
     /// a way that cannot be read back): `(key, name)`, to be typed in the bar under the ticket.
     pub fn unmapped(&self) -> Vec<(&'static str, &'static str)> {
-        if self.mode != Mode::Text || self.composed.is_err() {
+        // Lines are written in the settings column, never in the bar.
+        if self.mode != Mode::Text || self.composed.is_err() || self.styles_lines() {
             return Vec::new();
         }
         let mut all: Vec<(&'static str, &'static str)> = vec![("body", "Text")];
@@ -1174,11 +1219,17 @@ impl App {
     /// job to print, so no blank paper is left after it either.
     fn shows_blank_sheet(&self) -> bool {
         match self.mode {
-            Mode::Text => self.theme == Theme::Plain && self.text.display().0.trim().is_empty(),
+            // A code alone is a ticket.
+            Mode::Text => self.theme == Theme::Plain && self.words_blank() && !matches!(self.qr_state(), Ok(Some(_))),
             Mode::Image => self.source.is_none(),
             Mode::Codes => self.code_text.display().0.trim().is_empty(),
             Mode::Terminal => self.term.text().trim().is_empty(),
         }
+    }
+
+    /// The Text tab has nothing worth paper: no words, no code, and a theme that needs words.
+    fn nothing_written(&self) -> bool {
+        self.words_blank() && !self.theme.body_optional() && !matches!(self.qr_state(), Ok(Some(_)))
     }
 
     pub fn can_print(&self) -> bool {
@@ -1186,7 +1237,7 @@ impl App {
             return false;
         }
         let empty_unprintable = match self.mode {
-            Mode::Text => self.text.display().0.trim().is_empty() && !self.theme.body_optional(),
+            Mode::Text => self.nothing_written(),
             Mode::Image => self.source.is_none(),
             Mode::Codes => self.code_text.display().0.trim().is_empty(),
             Mode::Terminal => self.term.text().trim().is_empty(),
@@ -1314,12 +1365,16 @@ impl App {
         // by hand), and so does a theme that makes something of an empty box (a fortune, a boarding
         // pass): `body_optional` covers both. Plain has no frame, so it is
         // already refused above.
-        if self.mode == Mode::Text
-            && self.text.display().0.trim().is_empty()
-            && !self.theme.body_optional()
-        {
-            self.error = Some("nothing to print".into());
-            return;
+        if self.mode == Mode::Text {
+            // A code asked for and not on the preview must not go missing on paper in silence.
+            if let Err(e) = self.qr_state() {
+                self.error = Some(sticker::sentence(&e));
+                return;
+            }
+            if self.nothing_written() {
+                self.error = Some("nothing to print".into());
+                return;
+            }
         }
         // The other tabs put a blank sheet on the stage when they have nothing to compose; the
         // refusal stays here, where it was when `compose` returned the error itself.
@@ -2026,6 +2081,7 @@ impl App {
         self.text = TextEdit::new(s.text);
         self.text_opts.font = if s.mono { FontChoice::Mono } else { FontChoice::Sans };
         self.text_opts.px = if s.mono { 22.0 } else { 32.0 };
+        self.lines_on = false;
         self.mode = Mode::Text;
         self.touch();
     }

@@ -2141,3 +2141,157 @@ and another one"));
         assert_eq!(app.placements.len(), 1, "and it survives the switch back");
         assert_eq!(app.composed.as_ref().unwrap(), &plain_with, "Plain is bit-identical with the icon");
     }
+
+/// Lines with their own look, and the QR code joined to a ticket (`app::sticker`).
+mod sticker_tests {
+    use rune::TextEdit;
+
+    use crate::app::App;
+    use crate::render::attach::QrPlace;
+    use crate::render::{Align, FontChoice, Theme};
+
+    fn badge() -> App {
+        let mut app = App::default();
+        app.text = TextEdit::new("HELLO\nAlex");
+        app.toggle_lines();
+        app
+    }
+
+    fn with_link(link: &str) -> App {
+        let mut app = App::default();
+        app.qr.on = true;
+        app.qr.data = TextEdit::new(link);
+        app
+    }
+
+    #[test]
+    fn styling_lines_keeps_the_words_and_going_back_keeps_the_looks() {
+        let mut app = badge();
+        assert!(app.styles_lines());
+        assert_eq!(app.lines.len(), 2);
+        app.pick_line(1);
+        app.restyle(|p| {
+            p.font = FontChoice::Impact;
+            p.invert = true;
+        });
+        assert_eq!(app.lines[0].pen.font, FontChoice::Sans, "only the picked line changes");
+        assert_eq!(app.text_opts.font, FontChoice::Sans, "and not the plain sheet");
+        app.toggle_lines();
+        assert_eq!(app.text.display().0, "HELLO\nAlex");
+        app.toggle_lines();
+        assert_eq!(app.lines[1].pen.font, FontChoice::Impact);
+    }
+
+    #[test]
+    fn the_size_steps_come_back_the_way_they_went() {
+        let mut app = badge();
+        app.restyle(|p| p.px = crate::render::rich::points_to_dots(12.0));
+        for _ in 0..12 {
+            app.restyle(|p| p.step(true));
+        }
+        let top = app.pen().points();
+        assert!(top > 20.0);
+        for _ in 0..12 {
+            app.restyle(|p| p.step(false));
+        }
+        assert_eq!(app.pen().points(), 12.0);
+        for _ in 0..200 {
+            app.restyle(|p| p.step(false));
+        }
+        let small = app.pen().points();
+        for _ in 0..200 {
+            app.restyle(|p| p.step(true));
+        }
+        assert!(small >= 1.0 && app.pen().points() > small, "the size stops at both ends");
+        assert!(app.compose().is_ok());
+    }
+
+    #[test]
+    fn lines_can_be_added_moved_and_removed_and_one_is_always_left() {
+        let mut app = badge();
+        app.add_line();
+        assert_eq!((app.lines.len(), app.line_at), (3, 1));
+        app.line_edit_mut(1).replace_text("I am");
+        app.move_line(true);
+        assert_eq!((app.line_at, app.lines[0].text.display().0.to_string()), (0, "I am".to_string()));
+        app.move_line(true);
+        assert_eq!(app.line_at, 0, "the first line has nowhere to go");
+        for _ in 0..5 {
+            app.remove_line();
+        }
+        assert_eq!(app.lines.len(), 1);
+        // The window may still ask for the box of a line that is gone.
+        app.line_edit_mut(9);
+    }
+
+    #[test]
+    fn the_preview_of_lines_and_a_code_is_what_prints() {
+        let mut app = badge();
+        app.qr.on = true;
+        app.qr.data = TextEdit::new("example.com");
+        app.qr.place = QrPlace::Right;
+        app.refresh();
+        assert_eq!(app.qr_error, None);
+        assert_eq!(app.composed.clone().unwrap(), app.compose().unwrap());
+        assert!(app.regions.iter().any(|r| r.key == "line-1"));
+        assert!(app.unmapped().is_empty());
+    }
+
+    #[test]
+    fn a_code_joins_any_pocket_theme_and_moves_where_the_theme_has_room() {
+        let mut app = with_link("example.com");
+        app.qr.place = QrPlace::Left;
+        app.text = TextEdit::new("Tea 1.00");
+        assert_eq!(app.qr_place(), Some(QrPlace::Left));
+        app.set_theme(Theme::Receipt);
+        assert_eq!(app.qr_place(), Some(QrPlace::Below), "a receipt has no room beside it");
+        let with = app.compose().unwrap();
+        app.qr.on = false;
+        assert!(with.height > app.compose().unwrap().height);
+        app.set_theme(Theme::Plain);
+        assert_eq!(app.qr_place(), Some(QrPlace::Left), "the choice comes back with the plain sheet");
+    }
+
+    #[test]
+    fn a_code_alone_is_a_ticket_and_a_broken_one_is_refused_with_its_reason() {
+        let mut app = with_link("example.com");
+        app.refresh();
+        assert!(!app.shows_blank_sheet());
+        assert!(app.regions.iter().any(|r| r.key == "body"), "the sheet can still be written on");
+
+        let mut app = with_link("");
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        assert!(app.composed.is_ok(), "the ticket is still shown");
+        assert!(app.qr_error.is_some());
+        app.print();
+        assert!(app.error.is_some(), "nothing goes missing on paper in silence");
+        assert!(!app.printing.is_busy());
+    }
+
+    #[test]
+    fn a_preset_brings_back_the_lines_and_the_code() {
+        let mut app = badge();
+        app.pick_line(1);
+        app.restyle(|p| {
+            p.font = FontChoice::Script;
+            p.align = Align::Right;
+            p.bold = true;
+        });
+        app.qr.on = true;
+        app.qr.data = TextEdit::new("example.com");
+        app.qr.place = QrPlace::Above;
+        let before = app.compose().unwrap();
+        let (lines, qr) = (app.lines_to_preset(), app.qr.to_preset());
+
+        let mut other = App::default();
+        other.lines_from_preset(&lines);
+        other.qr = crate::app::sticker::QrCard::from_preset(qr.as_ref());
+        assert_eq!(other.compose().unwrap(), before);
+
+        // A preset saved before there were lines and codes turns both off.
+        other.lines_from_preset(&[]);
+        other.qr = crate::app::sticker::QrCard::from_preset(None);
+        assert!(!other.lines_on && !other.qr.on);
+    }
+}

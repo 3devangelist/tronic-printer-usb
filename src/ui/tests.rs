@@ -176,6 +176,8 @@ fn an_unknown_font_in_a_preset_falls_back_to_sans_without_breaking_the_chooser()
         placements: vec![],
         form_shuffle: 0,
         closing_line: true,
+        lines: vec![],
+        qr: None,
     };
     // Capture the font the preset really applied, not a constant from the chooser table: this
     // must fail if apply_preset lands on Bold or Symbols instead of Sans. The sentinel is a
@@ -727,9 +729,8 @@ fn isolated_hit_targets_are_at_least_36_points() {
 
 #[test]
 fn stage_fav_is_the_documented_36pt_exception() {
-    // Its row also holds Reset, measured at [629, 110, 59, 24] beside the star at
-    // [616, 114.5, 13, 15]. A centred 36 pt box spans the Reset button and steals its press,
-    // so this one control keeps its 28 pt visual box. Every other isolated control is ≥36.
+    // Reset stands right beside it. A centred 36 pt box would come too close to that press, so
+    // this one control keeps its 28 pt visual box. Every other isolated control is ≥36.
     let rt = picked_scene(scene_text);
     let fav = rect_of(&rt, "stage-fav");
     assert!((fav[2] - 28.0).abs() <= 0.5 && (fav[3] - 28.0).abs() <= 0.5,
@@ -1286,7 +1287,7 @@ fn no_settings_row_is_clipped_at_any_width() {
             let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
             let mut clipped = Vec::new();
             for e in &els {
-                if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
+                if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 || is_scroll_part(e) {
                     continue;
                 }
                 if !e.path.starts_with(&prefix) || (e.key.is_none() && e.text.is_none() && e.label.is_none()) {
@@ -1420,7 +1421,7 @@ fn app_settings_rows_stay_inside_the_card() {
         let inner_r = card.rect[0] + card.rect[2] - CARD_PAD;
         let mut clipped = Vec::new();
         for e in &els {
-            if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
+            if e.exiting || e.opacity <= 0.0 || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 || is_scroll_part(e) {
                 continue;
             }
             if !e.path.starts_with(&prefix) || (e.key.is_none() && e.text.is_none() && e.label.is_none()) {
@@ -1472,6 +1473,8 @@ fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
     let views = [
         ("ui/mod.rs", include_str!("mod.rs")),
         ("ui/write.rs", include_str!("write.rs")),
+        ("ui/rich.rs", include_str!("rich.rs")),
+        ("ui/qr.rs", include_str!("qr.rs")),
     ];
     for (name, src) in views {
         let production = src.split("mod tests {").next().unwrap();
@@ -1521,6 +1524,8 @@ fn no_hex_literals_are_left_in_the_views() {
     for (name, src) in [
         ("ui/mod.rs", include_str!("mod.rs")),
         ("ui/write.rs", include_str!("write.rs")),
+        ("ui/rich.rs", include_str!("rich.rs")),
+        ("ui/qr.rs", include_str!("qr.rs")),
     ] {
         let production = src.split("mod tests {").next().unwrap();
         assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");
@@ -2048,4 +2053,176 @@ fn the_print_key_does_nothing_without_a_printer() {
     let at = center_of(&rt, "print");
     click_at(&mut rt, at);
     assert!(rt.state.press_at.is_none() && rt.state.printing == crate::app::Printing::Idle, "the greyed key takes no press");
+}
+
+/// The scroll viewport of an open card and its bar reach into the card's right padding on purpose;
+/// what is inside them does not.
+fn is_scroll_part(e: &rune::ElementInfo) -> bool {
+    e.key.as_deref().is_some_and(|k| (k.starts_with("right-caret-") && k.contains("-body")) || ["scroll-bar", "thumb-slot", "thumb"].contains(&k))
+}
+
+#[test]
+fn reset_stands_beside_the_star_and_inside_the_stage() {
+    let rt = picked_scene(scene_text);
+    let (fav, reset, stage) = (rect_of(&rt, "stage-fav"), rect_of(&rt, "stage-reset"), rect_of(&rt, "stage-frame"));
+    assert_disjoint(&[fav, reset], "star and Reset");
+    assert!(reset[0] >= fav[0] + fav[2] - 0.5, "Reset {reset:?} is not after the star {fav:?}");
+    assert!(reset[0] + reset[2] <= stage[0] + stage[2] + 0.5, "Reset {reset:?} leaves the stage {stage:?}");
+}
+
+// ---- The floating ghost never takes a press meant for something else --------------------------
+
+/// With the ghost where it chose to stand and where it was dragged to, everything outside its own
+/// box is still the topmost thing at its spot, and a real click on a pictogram pins it.
+fn the_ghost_leaves_the_window_free(link: Link) {
+    for at in [None, Some((90.0, 500.0))] {
+        let mut rt = window(1140.0, 940.0, |s| {
+            scene_picker(s);
+            s.link = link.clone();
+            s.ghost_at = at;
+        });
+        if at.is_some() {
+            assert!(has_key(&rt, "ghost-stack"), "a dragged ghost is on the window");
+        }
+        if has_key(&rt, "ghost-stack") {
+            let g = rect_of(&rt, "ghost-stack");
+            if let Some((x, y)) = at {
+                assert!((g[0] - x).abs() <= 1.0 && (g[1] - y).abs() <= 1.0, "the ghost {g:?} is not where it was left: {at:?}");
+            }
+            for ix in 0..57 {
+                for iy in 0..47 {
+                    let (x, y) = (ix as f32 * 20.0 + 10.0, iy as f32 * 20.0 + 10.0);
+                    let inside = x >= g[0] - 1.0 && x <= g[0] + g[2] + 1.0 && y >= g[1] - 1.0 && y <= g[1] + g[3] + 1.0;
+                    let Some(picked) = rt.element_at(x, y).filter(|_| !inside) else { continue };
+                    let key = picked.key().unwrap_or("");
+                    assert!(!key.starts_with("tk-") && !key.starts_with("ghost-"), "({x}, {y}) is outside the ghost {g:?} but lands on {key:?}");
+                }
+            }
+        }
+        let chip = center_of(&rt, "icon-heart-fill");
+        assert_eq!(rt.element_at(chip.0, chip.1).and_then(|p| p.key().map(str::to_string)).as_deref(), Some("icon-heart-fill"));
+        click_at(&mut rt, chip);
+        assert_eq!(rt.state.placements.len(), 1, "the click reached the pictogram");
+    }
+}
+
+#[test]
+fn the_ghost_takes_no_press_outside_itself_while_waiting_for_the_printer() {
+    the_ghost_leaves_the_window_free(Link::Offline);
+}
+
+#[test]
+fn the_ghost_takes_no_press_outside_itself_with_the_printer_detected() {
+    the_ghost_leaves_the_window_free(Link::Online(usb::NAME.into()));
+}
+
+// ---- Lines with their own look, and the QR card ----------------------------------------------
+
+/// A window of any size with the drawer shut, laid out and still.
+fn window(width: f32, height: f32, setup: impl FnOnce(&mut App)) -> rune::Runtime<App> {
+    let mut app = App::default();
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    app.images = Some(rune::ImageCache::new(waker));
+    app.drawer_open = false;
+    setup(&mut app);
+    app.refresh();
+    let mut rt = rune::Runtime::new(app, view, (width, height), rune::Env::new(false, 1.0));
+    for _ in 0..3 {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    rt
+}
+
+/// A real click on a keyed control, and the drawing it asks for.
+fn press_key(rt: &mut rune::Runtime<App>, key: &str) {
+    let at = center_of(rt, key);
+    click_at(rt, at);
+    rt.state.refresh();
+    for _ in 0..3 {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+    }
+    settle(rt);
+}
+
+fn three_lines(s: &mut App) {
+    s.text = rune::TextEdit::new("HELLO WORLD\nmy name is\nAlex");
+    s.toggle_lines();
+}
+
+#[test]
+fn a_short_window_keeps_every_card_head_in_sight() {
+    for (open, body) in [
+        (RightSection::Theme, "right-caret-theme-body"),
+        (RightSection::Qr, "right-caret-qr-body"),
+        (RightSection::Print, "right-caret-print-body"),
+        (RightSection::App, "right-caret-app-body"),
+    ] {
+        let rt = window(1140.0, 640.0, |s| {
+            three_lines(s);
+            s.qr.on = true;
+            s.right_open = Some(open);
+        });
+        let panel = rect_of(&rt, "right-panels");
+        for key in ["right-caret-theme", "right-caret-qr", "right-caret-print", "right-caret-app"] {
+            let r = rect_of(&rt, key);
+            assert!(r[1] >= panel[1] && r[1] + r[3] <= panel[1] + panel[3], "{open:?}: {key} {r:?} is out of the column {panel:?}");
+        }
+        assert!(rect_of(&rt, body)[3] >= 60.0, "{open:?}: its controls have no room: {:?}", rect_of(&rt, body));
+    }
+}
+
+#[test]
+fn a_line_is_picked_in_the_list_or_on_the_paper_and_the_controls_follow_it() {
+    let mut rt = window(1140.0, 940.0, three_lines);
+    assert_eq!((rt.state.lines.len(), rt.state.line_at), (3, 0));
+    press_key(&mut rt, "text-line-1");
+    assert_eq!(rt.state.line_at, 1, "the row picks its line");
+    assert!(rt.state.lines[1].text.focused, "and it can be typed at once");
+
+    let before = rt.state.lines[1].pen.points();
+    press_key(&mut rt, "size-up");
+    assert!(rt.state.lines[1].pen.points() > before);
+    assert_eq!(rt.state.lines[0].pen.points(), before, "the other lines keep their size");
+
+    press_key(&mut rt, "outline-line-2");
+    assert_eq!(rt.state.line_at, 2, "a press on the paper picks the line under it");
+
+    press_key(&mut rt, "line-up");
+    assert_eq!((rt.state.line_at, rt.state.lines[1].text.display().0.to_string()), (1, "Alex".to_string()));
+    press_key(&mut rt, "line-remove");
+    assert_eq!((rt.state.lines.len(), rt.state.line_at), (2, 0));
+    press_key(&mut rt, "line-add");
+    assert_eq!((rt.state.lines.len(), rt.state.line_at), (3, 1));
+}
+
+#[test]
+fn the_qr_card_offers_only_the_places_the_theme_has_and_stays_inside_its_card() {
+    use crate::app::sticker::QrKind;
+    for theme in [render::Theme::Plain, render::Theme::Receipt] {
+        for kind in QrKind::ALL {
+            let rt = window(1140.0, 940.0, |s| {
+                s.set_theme(theme);
+                s.toggle_qr();
+                s.qr.kind = kind;
+            });
+            assert_eq!(rt.state.right_open, Some(RightSection::Qr), "the switch opens the card");
+            // "Left" is always an alignment; only a plain sheet has it as a place too.
+            let els = rt.elements();
+            let lefts = els.iter().filter(|e| !e.exiting && e.text.as_deref() == Some("Left")).count();
+            assert_eq!(lefts, if theme == render::Theme::Plain { 2 } else { 1 }, "{theme:?}");
+            assert!(has_key(&rt, "qr-error"), "an empty card says what it is waiting for");
+            assert_eq!(has_key(&rt, "qr-ssid"), kind == QrKind::Wifi);
+
+            let card = els.iter().find(|e| e.key.as_deref() == Some("qr-card")).expect("the QR card");
+            let (prefix, inner_r) = (format!("{}/", card.path), card.rect[0] + card.rect[2] - CARD_PAD);
+            for e in els.iter().filter(|e| !e.exiting && e.path.starts_with(&prefix) && !is_scroll_part(e)) {
+                if e.key.is_some() || e.text.is_some() || e.label.is_some() {
+                    assert!(e.rect[0] + e.rect[2] <= inner_r + 1.0, "{theme:?} {kind:?}: {:?} {:?} {:?} leaves the card", e.key, e.text, e.rect);
+                }
+            }
+        }
+    }
 }

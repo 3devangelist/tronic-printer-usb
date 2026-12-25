@@ -5,6 +5,7 @@ use barcoders::sym::code128::Code128;
 use barcoders::sym::ean13::EAN13;
 use qrcode::{Color, EcLevel as QrLevel, QrCode};
 
+use super::attach::{MIN_MODULE, QUIET_MODULES};
 use super::text::{self, Align, TextOpts};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
 
@@ -103,11 +104,39 @@ pub(super) fn qr_modules(data: &str, ec: EcLevel) -> Result<(usize, Vec<bool>), 
     Ok((code.width(), code.to_colors().into_iter().map(|c| c == Color::Dark).collect()))
 }
 
+/// Dots per module and blank dots round a symbol `n` modules across on its own ticket, or `None`
+/// when only modules too fine to scan would fit. The border shrinks to the quiet zone a scanner
+/// needs before the code is given up.
+fn qr_fit(n: usize) -> Option<(usize, usize)> {
+    let scale = (WIDTH_DOTS - 2 * QUIET) / n;
+    if scale >= MIN_MODULE {
+        return Some((scale, QUIET));
+    }
+    let quiet = QUIET_MODULES * MIN_MODULE;
+    (n * MIN_MODULE + 2 * quiet <= WIDTH_DOTS).then_some((MIN_MODULE, quiet))
+}
+
+/// Thin modules smear on thermal paper and no phone reads them: better an error than a wasted ticket.
+fn too_dense(data: &str, ec: EcLevel) -> String {
+    // A lower correction level may still make a code of the same text that fits.
+    let lower = EcLevel::ALL
+        .into_iter()
+        .rev()
+        .skip_while(|l| *l != ec)
+        .skip(1)
+        .find(|l| qr_modules(data, *l).is_ok_and(|(n, _)| qr_fit(n).is_some()));
+    match lower {
+        Some(l) => format!("too much text for a QR code that can be scanned: shorten it, or use correction {}", l.label()),
+        None => "too much text for a QR code that can be scanned: shorten it".into(),
+    }
+}
+
 fn qr(data: &str, ec: EcLevel) -> Result<Bitmap, String> {
-    let (n, dark) = qr_modules(data, ec)?;
-    let scale = ((WIDTH_DOTS - 2 * QUIET) / n).max(1);
+    // The library refuses only what no QR code can hold; both limits say the same to the user.
+    let Ok((n, dark)) = qr_modules(data, ec) else { return Err(too_dense(data, ec)) };
+    let (scale, quiet) = qr_fit(n).ok_or_else(|| too_dense(data, ec))?;
     let side = n * scale;
-    let height = side + 2 * QUIET;
+    let height = side + 2 * quiet;
     let left = (WIDTH_DOTS.saturating_sub(side)) / 2;
     let mut out = Bitmap::blank(height);
     for (i, on) in dark.into_iter().enumerate() {
@@ -115,7 +144,7 @@ fn qr(data: &str, ec: EcLevel) -> Result<Bitmap, String> {
             let (mx, my) = (i % n, i / n);
             for dy in 0..scale {
                 for dx in 0..scale {
-                    out.set(left + mx * scale + dx, QUIET + my * scale + dy);
+                    out.set(left + mx * scale + dx, quiet + my * scale + dy);
                 }
             }
         }
@@ -153,6 +182,43 @@ mod tests {
         assert!(b.height > 100 && b.height < WIDTH_DOTS);
         assert!(b.data.iter().any(|x| *x != 0));
         assert!(!b.get(0, 0) && !b.get(WIDTH_DOTS - 1, 0), "the quiet zone stays white");
+    }
+
+    #[test]
+    fn a_qr_module_is_never_thinner_than_three_dots() {
+        // The narrowest run of ink on any row is one module (or more): measure it, do not trust it.
+        let thinnest = |b: &Bitmap| {
+            let (mut least, mut run) = (usize::MAX, 0);
+            for y in 0..b.height {
+                for x in 0..=b.width {
+                    if x < b.width && b.get(x, y) {
+                        run += 1;
+                    } else if run > 0 {
+                        least = least.min(run);
+                        run = 0;
+                    }
+                }
+            }
+            least
+        };
+        let mut refused = 0;
+        for ec in EcLevel::ALL {
+            for len in [1, 60, 200, 400, 520, 700, 1000, 2000, 5000] {
+                match code(&"a".repeat(len), CodeOpts { ec, caption: false, ..CodeOpts::default() }) {
+                    Ok(b) => assert!(thinnest(&b) >= MIN_MODULE, "{len} letters at {}: {} dots", ec.label(), thinnest(&b)),
+                    Err(e) => {
+                        refused += 1;
+                        assert!(e.contains("shorten"), "{e}");
+                    }
+                }
+            }
+        }
+        assert!(refused > 0, "the longest texts are refused");
+        // The advice is true: the level it names does make the code.
+        let long = "a".repeat(600);
+        let e = code(&long, CodeOpts { ec: EcLevel::High, ..CodeOpts::default() }).unwrap_err();
+        let level = EcLevel::ALL.into_iter().find(|l| e.ends_with(&format!("correction {}", l.label()))).unwrap_or_else(|| panic!("{e}"));
+        assert!(code(&long, CodeOpts { ec: level, ..CodeOpts::default() }).is_ok());
     }
 
     #[test]

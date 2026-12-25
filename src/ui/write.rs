@@ -4,7 +4,8 @@ use rune::tok::type_;
 use rune::{Color, Drag, El, Phase, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant};
 
-use crate::app::App;
+use crate::app::{App, RightSection};
+use crate::app::sticker::line_of;
 use crate::render;
 use crate::style::{self, coral};
 
@@ -49,6 +50,26 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
             // The frame sits outside the part, so it never crosses what the ticket printed there:
             // grown past the glyphs. It is the press target itself: press it to start writing there.
             let (bx, by, bw, bh) = outline_rect(x, y, w, h, full);
+            // A line with its own look is typed in the settings column, among its controls: a press
+            // on the paper picks it there, and the picked one keeps its frame lit.
+            if let Some(line) = line_of(&r.key) {
+                layer = layer.child(
+                    el().key(format!("outline-{}", r.key))
+                        .role("button")
+                        .label(format!("Edit line {}", line + 1))
+                        .absolute(bx, by)
+                        .size(bw, bh)
+                        .radius(7.0)
+                        .border(1.5, coral().alpha(if line == s.line_at { 0.6 } else { 0.12 }))
+                        .hover(coral().alpha(0.9))
+                        .on_press_tx(move |s: &mut App, tx| {
+                            s.right_open = Some(RightSection::Theme);
+                            s.pick_line(line);
+                            tx.scroll_into_view(format!("text-line-{line}"));
+                        }),
+                );
+                continue;
+            }
             // The frame is the press target itself: a bigger, visible outline you press to start
             // writing there, lit up under the pointer. No separate invisible box anymore.
             layer = layer.child(

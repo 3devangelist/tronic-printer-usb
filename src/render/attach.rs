@@ -5,9 +5,6 @@
 //! the quiet zone the standard asks for ([`QUIET_MODULES`]), whatever is printed next to it.
 //! Data that does not fit the size asked for is an error that says what to do, never a finer code.
 
-// The window does not offer this yet; the jobs and the tests are the first users.
-#![allow(dead_code)]
-
 use super::codes::{self, EcLevel};
 use super::draw;
 use super::text::{self, Align, FontChoice, TextOpts};
@@ -141,12 +138,10 @@ impl QrAttach {
 }
 
 fn wifi_of(spec: &QrSpec) -> Result<QrData, String> {
-    let security = match spec.security.trim().to_ascii_lowercase().as_str() {
+    let security = match spec.security.trim() {
         "" if spec.password.is_empty() => WifiSecurity::Open,
-        "" | "wpa" | "wpa2" | "wpa3" => WifiSecurity::Wpa,
-        "wep" => WifiSecurity::Wep,
-        "open" | "none" | "nopass" => WifiSecurity::Open,
-        other => return Err(format!("unknown Wi-Fi security '{other}' (use wpa, wep or open)")),
+        "" => WifiSecurity::Wpa,
+        other => WifiSecurity::by_id(other).ok_or_else(|| format!("unknown Wi-Fi security '{other}' (use wpa, wep or open)"))?,
     };
     Ok(QrData::Wifi { ssid: spec.ssid.clone(), password: spec.password.clone(), security, hidden: spec.hidden })
 }
@@ -158,6 +153,27 @@ pub enum WifiSecurity {
     Wpa,
     Wep,
     Open,
+}
+
+impl WifiSecurity {
+    pub const ALL: [WifiSecurity; 3] = [WifiSecurity::Wpa, WifiSecurity::Wep, WifiSecurity::Open];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            WifiSecurity::Wpa => "wpa",
+            WifiSecurity::Wep => "wep",
+            WifiSecurity::Open => "open",
+        }
+    }
+
+    pub fn by_id(id: &str) -> Option<WifiSecurity> {
+        Some(match id.trim().to_ascii_lowercase().as_str() {
+            "wpa" | "wpa2" | "wpa3" => WifiSecurity::Wpa,
+            "wep" => WifiSecurity::Wep,
+            "open" | "none" | "nopass" => WifiSecurity::Open,
+            _ => return None,
+        })
+    }
 }
 
 /// What a code says, before it is turned into the string to encode.
@@ -297,6 +313,12 @@ fn block(qr: &QrAttach) -> Result<Block, String> {
         draw::or_at(&mut bitmap, c, 0, side as i32);
     }
     Ok(Block { bitmap, spot: QrSpot { x, y: 0, side, module } })
+}
+
+/// Whether the code can be made, without the ticket it goes on: what the window says under the box
+/// where its text is typed.
+pub fn check(qr: &QrAttach) -> Result<(), String> {
+    block(qr).map(|_| ())
 }
 
 /// The width the content must be composed at: all of the paper, or what a code beside it leaves.

@@ -87,9 +87,9 @@ pub fn job(bitmap: &Bitmap, density: Density) -> Vec<Vec<u8>> {
     job_with_feed(bitmap, density, TEAR_OFF_DOTS)
 }
 
-/// Paper pushed out after a normal print so the ticket clears the tear bar (80 dots, about 10 mm).
-/// 60 was tried and tore the last rows of a ticket off inside the printer.
-pub const TEAR_OFF_DOTS: u8 = 80;
+/// Paper pushed out after a normal print so the ticket clears the tear bar (96 dots, about 12 mm).
+/// 60 was tried and tore the last rows of a ticket off inside the printer; 80 left a QR code almost on the bar.
+pub const TEAR_OFF_DOTS: u8 = 96;
 
 /// Blank dots kept above and below the ink of a ticket (about 0.5 mm).
 pub const EDGE_DOTS: usize = 4;

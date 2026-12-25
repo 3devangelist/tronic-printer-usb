@@ -271,6 +271,38 @@ pub struct PresetIcon {
     pub y: i32,
 }
 
+/// One line of a ticket written line by line, with its own look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetLine {
+    pub text: String,
+    /// `FontChoice::id()`.
+    pub font: String,
+    /// Letter size in dots, as `f32::to_bits()`.
+    pub px: u32,
+    pub bold: bool,
+    /// `left`, `center` or `right`.
+    pub align: String,
+    pub invert: bool,
+}
+
+/// The QR code joined to a saved ticket. The names are the ones a job uses (`jobspec::QrSpec`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresetQr {
+    /// `text`, `link` or `wifi`.
+    pub kind: String,
+    /// The text or the link.
+    pub data: String,
+    pub ssid: String,
+    /// In clear, like the code it is printed in.
+    pub password: String,
+    pub security: String,
+    pub hidden: bool,
+    pub place: String,
+    pub size: String,
+    pub align: String,
+    pub caption: String,
+}
+
 /// Everything that makes a ticket, stored under a name so it can be put back later. Floats are
 /// saved as their bit patterns: that round-trips exactly and keeps this type `Eq` for the tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,6 +335,11 @@ pub struct TicketPreset {
     /// Shuffle presses and the closing line of a silly form (both change the drawn ticket).
     pub form_shuffle: u64,
     pub closing_line: bool,
+    /// The lines of a ticket written line by line; empty for one written all at once, as every
+    /// preset was before lines existed.
+    pub lines: Vec<PresetLine>,
+    /// The QR code joined to the ticket; `None` in presets saved before there was one.
+    pub qr: Option<PresetQr>,
 }
 
 impl TicketPreset {
@@ -329,6 +366,8 @@ impl TicketPreset {
             placements: Vec::new(),
             form_shuffle: 0,
             closing_line: true,
+            lines: Vec::new(),
+            qr: None,
         }
     }
 }
@@ -464,6 +503,31 @@ pub fn parse_presets(text: &str) -> Vec<TicketPreset> {
             }
         } else if let Some(v) = line.strip_prefix("closing=") {
             p.closing_line = v != "off";
+        } else if let Some(v) = line.strip_prefix("line=") {
+            // The text comes last, so it may hold commas.
+            let mut parts = v.splitn(6, ',');
+            if let (Some(font), Some(px), Some(bold), Some(align), Some(invert), Some(text)) =
+                (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                if let Ok(px) = px.parse() {
+                    p.lines.push(PresetLine { text: unescape(text), font: font.into(), px, bold: bold == "on", align: align.into(), invert: invert == "on" });
+                }
+            }
+        } else if let Some(v) = line.strip_prefix("qr=") {
+            // The look on one line, then a line for each thing written in the card.
+            let mut parts = v.split(',').map(str::to_string);
+            let mut next = || parts.next().unwrap_or_default();
+            p.qr = Some(PresetQr { kind: next(), place: next(), size: next(), align: next(), security: next(), hidden: next() == "on", ..PresetQr::default() });
+        } else if let Some((key, v)) = line.strip_prefix("qr_").and_then(|rest| rest.split_once('=')) {
+            if let Some(qr) = p.qr.as_mut() {
+                match key {
+                    "data" => qr.data = unescape(v),
+                    "ssid" => qr.ssid = unescape(v),
+                    "password" => qr.password = unescape(v),
+                    "caption" => qr.caption = unescape(v),
+                    _ => {}
+                }
+            }
         }
     }
     if let Some(p) = current {
@@ -503,6 +567,20 @@ pub fn render_presets(presets: &[TicketPreset]) -> String {
         }
         out.push_str(&format!("shuffle={}\n", p.form_shuffle));
         out.push_str(&format!("closing={}\n", if p.closing_line { "on" } else { "off" }));
+        // Nothing is written for a ticket without lines of its own or a code: its block stays
+        // byte-for-byte what it was before they existed.
+        let on = |b: bool| if b { "on" } else { "off" };
+        for l in &p.lines {
+            out.push_str(&format!("line={},{},{},{},{},{}\n", l.font, l.px, on(l.bold), l.align, on(l.invert), escape(&l.text)));
+        }
+        if let Some(qr) = &p.qr {
+            out.push_str(&format!("qr={},{},{},{},{},{}\n", qr.kind, qr.place, qr.size, qr.align, qr.security, on(qr.hidden)));
+            for (key, value) in [("data", &qr.data), ("ssid", &qr.ssid), ("password", &qr.password), ("caption", &qr.caption)] {
+                if !value.is_empty() {
+                    out.push_str(&format!("qr_{key}={}\n", escape(value)));
+                }
+            }
+        }
         out.push_str("end\n");
     }
     out
@@ -713,6 +791,22 @@ mod tests {
             placements: vec![PresetIcon { name: "star-fill".into(), x: 24, y: 24 }, PresetIcon { name: "a,b".into(), x: -3, y: 500 }],
             form_shuffle: 42,
             closing_line: false,
+            lines: vec![
+                PresetLine { text: "HELLO, WORLD".into(), font: "impact".into(), px: 72.0_f32.to_bits(), bold: true, align: "center".into(), invert: true },
+                PresetLine { text: String::new(), font: "sans".into(), px: 32.0_f32.to_bits(), bold: false, align: "left".into(), invert: false },
+            ],
+            qr: Some(PresetQr {
+                kind: "wifi".into(),
+                ssid: "Casa = 5G, rés-do-chão".into(),
+                password: "a\\b,c=d".into(),
+                security: "wpa".into(),
+                hidden: true,
+                place: "right".into(),
+                size: "small".into(),
+                align: "center".into(),
+                caption: "Wi-Fi".into(),
+                ..PresetQr::default()
+            }),
         }
     }
 
@@ -736,6 +830,21 @@ mod tests {
         let old = parse_presets("preset=ancien\ntheme=receipt\nbody=vieux\nend\n");
         assert_eq!(old.len(), 1);
         assert!(old[0].frame.is_empty(), "an absent line is no frame, not a garbled one");
+    }
+
+    #[test]
+    fn a_preset_without_lines_or_a_code_is_written_as_before() {
+        let p = TicketPreset { lines: Vec::new(), qr: None, ..sample_preset("antigo") };
+        let text = render_presets(&[p.clone()]);
+        assert!(!text.lines().any(|l| l.starts_with("line=")), "no line of its own");
+        assert!(!text.lines().any(|l| l.starts_with("qr")), "no code");
+        assert_eq!(parse_presets(&text), [p]);
+
+        let old = parse_presets("preset=ancien\ntheme=plain\nbody=vieux\nend\n");
+        assert!(old[0].lines.is_empty() && old[0].qr.is_none());
+        // Garbled lines are dropped, and code details without a code change nothing.
+        let bad = parse_presets("preset=x\nline=sans,big,on,left,off,hi\nline=sans\nqr_data=hi\nend\n");
+        assert!(bad[0].lines.is_empty() && bad[0].qr.is_none());
     }
 
     #[test]

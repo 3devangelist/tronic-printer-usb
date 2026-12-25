@@ -1,9 +1,6 @@
 //! What a job from outside (the MCP server, scripts) asks for beyond a theme: paragraphs with their
 //! own fonts, and a QR code joined to the ticket. A job with neither draws exactly what it always did.
 
-// `jobs.rs` is not wired to this yet; the tests are the first users.
-#![allow(dead_code)]
-
 use super::attach::{self, QrAttach};
 use super::rich::{self, Paragraph};
 use super::text::TextOpts;

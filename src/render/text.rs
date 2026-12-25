@@ -190,6 +190,16 @@ pub enum Align {
 }
 
 impl Align {
+    pub const ALL: [Align; 3] = [Align::Left, Align::Center, Align::Right];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
+
     /// By the name a job uses.
     pub fn by_id(id: &str) -> Option<Align> {
         Some(match id.trim().to_ascii_lowercase().as_str() {

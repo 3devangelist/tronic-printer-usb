@@ -47,14 +47,21 @@ pub fn codes(c: &Ctx) -> Result<Bitmap, String> {
         }
         if let Some((kind, data)) = code_line(line) {
             // A code that cannot be made (an EAN-13 with the wrong number of digits, a QR with
-            // too much text) falls back to the line as text: one bad line never loses the ticket.
-            if let Ok(b) = crate::render::code(data, CodeOpts { kind, caption: false, ..CodeOpts::default() }) {
-                p.push(b);
-                p.text_any(data, FontChoice::Mono, 15.0)?;
-                p.gap(12);
-                drew_something = true;
-                continue;
+            // too much text) falls back to the line as text, with the reason under it: one bad
+            // line never loses the ticket, and the preview says why there is no code.
+            match crate::render::code(data, CodeOpts { kind, caption: false, ..CodeOpts::default() }) {
+                Ok(b) => {
+                    p.push(b);
+                    p.text_any(data, FontChoice::Mono, 15.0)?;
+                    p.gap(12);
+                }
+                Err(why) => {
+                    p.text(line, FontChoice::Mono, 22.0, Align::Left)?;
+                    p.text(&format!("({why})"), FontChoice::Mono, 16.0, Align::Left)?;
+                }
             }
+            drew_something = true;
+            continue;
         }
         p.text(line, FontChoice::Mono, 22.0, Align::Left)?;
         drew_something = true;
@@ -123,6 +130,15 @@ mod tests {
         assert_eq!(tall_blocks(&two), 2, "two qr lines, two symbols");
         assert_eq!(two, draw("qr: ONE\nqr: TWO"), "the same text gives the same ticket");
         assert_ne!(two, draw("qr: ONE\nqr: THREE"), "the data is encoded, not just shown");
+    }
+
+    #[test]
+    fn a_code_that_cannot_be_scanned_is_text_with_its_reason() {
+        let line = format!("qr: {}", "word ".repeat(300));
+        let b = draw(&line);
+        // The same words without the keyword: the refused code adds only the lines that say why.
+        let words = draw(&line.replacen("qr:", "no:", 1));
+        assert!(b.height > words.height, "the reason is printed: {} against {}", b.height, words.height);
     }
 
     #[test]
