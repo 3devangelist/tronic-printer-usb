@@ -20,6 +20,7 @@ use crate::update::Update;
 use crate::usb::{self, Cmd, DeviceInfo, Event};
 use crate::voice;
 
+pub mod coach;
 pub mod sticker;
 
 /// The app's name, on the window, in the tray and wherever it introduces itself. Not the original
@@ -174,6 +175,13 @@ pub struct App {
     pub logo: Option<Image>,
     /// The printer's shell, an SVG drawn once at startup.
     pub printer_art: Option<Image>,
+    /// The USB cable in the printer's side, and the hand that shows how to switch it on.
+    pub cable_art: Option<Image>,
+    pub finger_art: Option<Image>,
+    /// When the printer was last seen to leave (0 at the start): the demonstration begins there.
+    pub waiting_since: f64,
+    /// The demonstration held still at this moment, for a snapshot.
+    pub coach_at: Option<f64>,
     /// The title last given to the window, so it is only set when it changes.
     pub title_shown: String,
     // Effects and fun.
@@ -365,6 +373,10 @@ impl Default for App {
             update: None,
             logo: None,
             printer_art: None,
+            cable_art: None,
+            finger_art: None,
+            waiting_since: 0.0,
+            coach_at: None,
             title_shown: String::new(),
             fx_on: false,
             palette: crate::style::PaletteId::default(),
@@ -473,6 +485,9 @@ pub const GHOST_HINT: f64 = 12.0;
 pub const GHOST_MOVE: f64 = 26.0;
 /// The spots it drifts between: right of the ticket, left of it, above it, then beside the case.
 pub const GHOST_SPOTS: u8 = 4;
+
+/// One line of text, in dots: about 3 mm of paper.
+const LINE_DOTS: u8 = 24;
 /// The furthest the ghost's column leans while a hand drags its face, in radians (about nine
 /// degrees): enough to read as paper on a spring, not enough to leave the stage.
 pub const GHOST_SWING_MAX: f32 = 0.16;
@@ -497,6 +512,8 @@ const FRAME_DRAG: Duration = Duration::from_millis(8);
 /// The gap for everything else that moves: 60 frames a second. The ghost's bob is 4 points over
 /// three seconds, so at 30 its own steps still read as jumps; at 60 it reads as floating.
 const FRAME_MOVE: Duration = Duration::from_millis(16);
+/// The gap for the demonstration of the waiting screen: a slow finger and a ring need no more than 30.
+const FRAME_COACH: Duration = Duration::from_millis(33);
 
 // ---- named ticket presets: the saved labels back to the types the renderer uses ---------------
 
@@ -1217,7 +1234,7 @@ impl App {
 
     /// The stage is showing the empty sheet an empty tab falls back to (`blank_sheet`): there is no
     /// job to print, so no blank paper is left after it either.
-    fn shows_blank_sheet(&self) -> bool {
+    pub fn shows_blank_sheet(&self) -> bool {
         match self.mode {
             // A code alone is a ticket.
             Mode::Text => self.theme == Theme::Plain && self.words_blank() && !matches!(self.qr_state(), Ok(Some(_))),
@@ -1438,6 +1455,19 @@ impl App {
         sent
     }
 
+    /// Whether the paper can be moved on by hand: a printer on the cable, with nothing to do.
+    pub fn can_feed(&self) -> bool {
+        matches!(self.link, Link::Online(_)) && !self.printing.is_busy()
+    }
+
+    /// Move the paper on by one line, without printing. While it moves the printer counts as busy,
+    /// so pressing again and again does not pile lines up.
+    pub fn feed_line(&mut self) {
+        if self.can_feed() && self.send_job(protocol::feed_only(LINE_DOTS)) {
+            self.status = "Moving the paper on…".into();
+        }
+    }
+
     /// Print the terminal lines that have not been printed yet.
     pub fn flush_terminal(&mut self, feed: u8) {
         let text = self.term.pending_text();
@@ -1587,6 +1617,7 @@ impl App {
             }
             Event::Disconnected => {
                 self.link = Link::Offline;
+                self.waiting_since = self.clock;
                 self.battery = None;
                 self.info = DeviceInfo::default();
                 // A job in flight dies with the link; a finished one keeps its effects.
@@ -2054,7 +2085,25 @@ impl App {
         // A line being typed out needs smooth frames; once it is done, the window can rest.
         let typing = self.composed.is_err() && self.ghost_line_shown().1;
         let floating = ghost_bobs(self.fx_on, self.preview.is_some());
-        frame_step(rising, quick, typing, dragging, floating)
+        frame_step(rising, quick, typing, dragging, floating).or(self.coach_moves().then_some(FRAME_COACH))
+    }
+
+    /// How to switch the printer on, as the stage shows it right now: only while it is awaited. A
+    /// window without effects gets one still picture.
+    pub fn coach(&self) -> Option<coach::Coach> {
+        if self.printer_view() != PrinterView::Waiting {
+            return None;
+        }
+        Some(match self.coach_at {
+            Some(t) => coach::Coach::at(t),
+            None if self.fx_on => coach::Coach::at(self.clock - self.waiting_since),
+            None => coach::Coach::STILL,
+        })
+    }
+
+    /// Whether that demonstration is running, and so needs frames.
+    pub fn coach_moves(&self) -> bool {
+        self.fx_on && self.coach_at.is_none() && self.printer_view() == PrinterView::Waiting
     }
 
     /// The Konami code was completed: flames, a shockwave and a ghost.

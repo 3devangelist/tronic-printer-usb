@@ -20,7 +20,14 @@ pub const TROUBLE: &str = "Something needs attention";
 
 /// How to make the printer show up, said next to the grey indicator. The green light is what
 /// confuses people: plugged in and full is not the same as switched on.
-pub const WAITING_HINT: &str = "Plug in the USB cable, then hold the printer's button for about 3 seconds. A steady green light can just mean the battery is full.";
+pub const WAITING_HINT: &str = "Plug in the USB cable, then hold the printer's button until its light starts blinking (about 3 seconds). A steady green light can just mean the battery is full.";
+
+/// The same in two steps, under the drawing that acts them out, and what the green light may hide.
+pub const WAITING_STEPS: [&str; 2] = [
+    "1. Plug in the cable. Red = charging, green = charged.",
+    "2. Hold the button for 3 s, until it blinks green.",
+];
+pub const WAITING_NOTE: &str = "Steady green can also mean it is off.";
 
 /// What the printer is up to, by how far along the job is (0 to 1).
 pub fn printing(progress: f32) -> &'static str {
@@ -402,7 +409,7 @@ mod tests {
 
     #[test]
     fn the_waiting_hint_says_the_cable_the_button_and_the_green_light() {
-        for word in ["USB cable", "button", "3 seconds", "green light"] {
+        for word in ["USB cable", "button", "starts blinking", "green light"] {
             assert!(WAITING_HINT.contains(word), "{word} is missing");
         }
         assert!(!WAITING_HINT.contains('!'));
@@ -411,7 +418,7 @@ mod tests {
     #[test]
     fn nothing_here_talks_about_bluetooth_any_more() {
         let lines = TAGLINES.iter().chain(&GHOST_ASLEEP).copied().chain(ERROR_TALK.iter().map(|(_, l)| *l));
-        for line in lines.chain([offline(), no_printer(), DETECTED, TROUBLE, WAITING_HINT]) {
+        for line in lines.chain([offline(), no_printer(), DETECTED, TROUBLE, WAITING_HINT, WAITING_STEPS[0], WAITING_STEPS[1], WAITING_NOTE]) {
             assert!(!line.to_lowercase().contains("bluetooth"), "{line}");
         }
     }

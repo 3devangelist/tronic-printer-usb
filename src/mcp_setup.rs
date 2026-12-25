@@ -77,7 +77,7 @@ pub fn instructions(exe: &str) -> String {
          \n\
          An AI assistant can print on your Tronic Mini Pocket Printer through this server. Keep the\n\
          Tronic Printer USB app open, the printer on its USB cable and switched on (hold its button\n\
-         for about 3 seconds): the server talks to the app.\n\
+         until its light starts blinking): the server talks to the app.\n\
          \n\
          Tools: print_text, print_code (QR and barcodes), print_image, printer_status.\n\
          \n\

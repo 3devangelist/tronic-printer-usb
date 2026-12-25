@@ -10,9 +10,10 @@ pub(crate) use ghost::*;
 pub(crate) use write::*;
 
 use rune::tok::{motion, type_};
-use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, Shape, SurfaceFit, Tx, canvas, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput, glyphs};
 
+use crate::app::coach::Light;
 use crate::app::{App, Link, Mode, PrinterView, RightSection};
 use crate::fx;
 use crate::jobs::clamp_copies;
@@ -48,6 +49,8 @@ const SCENE_SPACER_W: f32 = SIDE_PANEL_W - SETTINGS_PANEL_W;
 /// head (they left the top bar for the panel they belong to).
 const PRINT_W: f32 = 140.0;
 const PRINT_H: f32 = 42.0;
+/// The Feed key beside it.
+const FEED_W: f32 = 88.0;
 const TABS_W: f32 = 252.0;
 /// The fold caret's box: 40 pt across, so the panel's head (308 pt of inner width, 252 of it the
 /// tabs) still holds it with room to spare, and 32 pt tall — the tabs' own buttons. In the rail the
@@ -1501,6 +1504,44 @@ fn hero_button(s: &App, label: String, on_case: bool) -> El {
     wrap
 }
 
+/// Beside the Print key: move the paper on by one line. Quieter than its neighbour, and greyed out
+/// without a printer or while it works.
+fn feed_button(s: &App) -> El {
+    let enabled = s.can_feed();
+    let color = if enabled { ink() } else { style::dim_soft() };
+    let b = row()
+        .key("feed")
+        .role("button")
+        .label("Feed one line")
+        .focusable(true)
+        .w(FEED_W)
+        .h(PRINT_H)
+        .gap(8.0)
+        .center()
+        .radius(PRINT_H / 2.0)
+        .fill(panel())
+        .border(1.0, Color::WHITE.alpha(if enabled { 0.25 } else { 0.1 }))
+        .child(feed_glyph(color))
+        .child(text("Feed".to_string()).font(type_::BODY).color(color))
+        .help(if matches!(s.link, Link::Online(_)) { "Move the paper on one line, without printing" } else { voice::no_printer() });
+    if !enabled {
+        return b;
+    }
+    b.hover(Color::WHITE.alpha(0.08)).on_press(|s: &mut App| {
+        s.feed_line();
+        s.touch();
+    })
+}
+
+/// The mark on the Feed key: an arrow going up out of the slot.
+fn feed_glyph(color: Color) -> El {
+    let arrow = Shape::new()
+        .stroke(vec![[7.0, 10.0], [7.0, 1.5]], 1.8, color)
+        .stroke(vec![[3.0, 5.0], [7.0, 1.5], [11.0, 5.0]], 1.8, color)
+        .stroke(vec![[1.0, 13.5], [13.0, 13.5]], 1.8, color);
+    canvas(arrow).size(14.0, 15.0).a11y_hidden()
+}
+
 /// The little printer mark on the key: a sheet leaving a body, with the tray under it. Drawn with
 /// blocks rather than a font glyph, which no platform is sure to have.
 fn print_glyph(color: Color) -> El {
@@ -1623,13 +1664,14 @@ fn battery_gauge(battery: Option<u8>) -> El {
 }
 
 /// How the printer is doing, always in sight in the top bar, whatever panel is open: grey while it
-/// is awaited, a solid blue once it is detected, amber while it prints, red when a print did not
+/// is awaited, a solid green once it is detected, amber while it prints, red when a print did not
 /// work out. There is nothing to press: the app looks for the printer by itself.
 fn status_pill(s: &App) -> El {
     let view = s.printer_view();
     let (title, detail) = indicator_lines(s, &view);
     let help = match &view {
-        PrinterView::Waiting => voice::WAITING_HINT.to_string(),
+        // The two steps are under the stage already.
+        PrinterView::Waiting => voice::no_printer().to_string(),
         PrinterView::Trouble(why) => why.clone(),
         _ => device_line(s).unwrap_or_else(|| title.clone()),
     };
@@ -1660,7 +1702,7 @@ fn status_pill(s: &App) -> El {
                 .child(text(detail).font(type_::LABEL).color(words).truncate()),
         );
     if let Some(b) = s.battery.filter(|_| view != PrinterView::Waiting) {
-        // On a dark plate of its own: the gauge's green, amber and red would sink into the blue.
+        // On a dark plate of its own: the gauge's own colours would sink into the green.
         pill = pill.child(
             row()
                 .key("status-battery")
@@ -1691,12 +1733,19 @@ fn indicator_lines(s: &App, view: &PrinterView) -> (String, String) {
 }
 
 /// The Print key as a plain footer row under the stage. No absolute placement, no scaling with the
-/// case. With no printer, the way to wake it is written out whole above the key.
+/// case. With no printer, the two steps that wake it are written out above the key, the one the
+/// drawing is acting out in the brighter ink.
 fn print_footer(s: &App) -> El {
     let label = if s.printing.is_busy() { "Printing." } else { "Print" };
     let mut out = col().w_full().gap(8.0);
-    if matches!(s.link, Link::Offline) {
-        out = out.child(text(voice::WAITING_HINT.to_string()).key("waiting-hint").font(type_::LABEL).color(dim()).wrap());
+    if let Some(coach) = s.coach() {
+        let still = !s.fx_on && s.coach_at.is_none();
+        let mut steps = col().key("waiting-steps").w_full().gap(2.0);
+        for (n, line) in (1u8..).zip(voice::WAITING_STEPS) {
+            let color = if still || coach.step == n { ink() } else { dim() };
+            steps = steps.child(text(line.to_string()).font(type_::LABEL).color(color).wrap());
+        }
+        out = out.child(steps.child(text(voice::WAITING_NOTE.to_string()).font(type_::LABEL).color(dim()).wrap()));
     }
     out.child(
         row()
@@ -1704,7 +1753,18 @@ fn print_footer(s: &App) -> El {
             .w_full()
             .gap(CONTROLS_GAP)
             .center_y()
-            .child(row().grow(1.0))
+            // Which build this is, in the row's free end: nothing else is ever drawn there.
+            .child(
+                text(version::short())
+                    .key("version-stamp")
+                    .font(STAMP_FONT)
+                    .color(style::dim_soft())
+                    .help(version::long())
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(feed_button(s))
             .child(hero_button(s, label.to_string(), false)),
     )
 }
@@ -2041,10 +2101,25 @@ const SLIT_W: f32 = 472.0;
 const SLIT_Y: f32 = 78.0;
 const SLIT_FRONT: f32 = 86.0;
 
+/// The button on the front, which is also the printer's light: `(x, y, w, h)` in the picture.
+const BUTTON: (f32, f32, f32, f32) = (250.0, 221.0, 100.0, 30.0);
+/// The cable in the port on the right side (`assets/cable.svg`).
+const CABLE: (f32, f32, f32, f32) = (528.0, 160.0, 108.0, 130.0);
+/// How far that cable sticks out past the case.
+const CABLE_OUT: f32 = CABLE.0 + CABLE.2 - MACHINE_W;
+/// How far the plug draws back out of the port, where the stage has the room for it.
+const CABLE_TRAVEL: f32 = 34.0;
+/// The hand (`assets/finger.svg`) with its fingertip on the button.
+const FINGER: (f32, f32, f32, f32) = (290.0, 158.0, 230.0, 120.0);
+/// How far the hand draws back, along its own finger, when it is not pressing.
+const FINGER_BACK: (f32, f32) = (34.0, -8.0);
+/// Where the demonstration may draw: the front of the case from here down, clear of the ticket.
+const COACH_TOP: f32 = 146.0;
+
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
-/// top, one lamp low on the front and a USB-C port on the side. The Print key is in a full-width
+/// top, one lit button low on the front and a USB-C port on the side. The Print key is in a full-width
 /// footer row under the scene (`print_footer`). The ticket stands above it and runs into the slit.
-/// The lamp's colour without a scene: detected and idle is blue, amber while working, grey while
+/// The lamp's colour without a scene: detected and idle is green, amber while working, grey while
 /// the printer is awaited. A pure helper lets the states be asserted directly (TP-150).
 fn lamp_color(link: &Link, busy: bool) -> Color {
     match link {
@@ -2054,12 +2129,19 @@ fn lamp_color(link: &Link, busy: bool) -> Color {
     }
 }
 
-fn printer_body(s: &App, armed: bool) -> El {
-    let light = lamp_color(&s.link, s.printing.is_busy());
+/// `travel` is how far the stage lets the plug draw back while the drawing shows how to put it in.
+fn printer_body(s: &App, armed: bool, travel: f32) -> El {
+    let coach = s.coach();
+    // While the printer is awaited the button plays the real one's lights.
+    let light = match coach.map(|c| c.light) {
+        Some(Light::Green) => style::linked(),
+        Some(Light::Red) => style::charging(),
+        Some(Light::Off) => Color::BLACK.alpha(0.3),
+        None => lamp_color(&s.link, s.printing.is_busy()),
+    };
     let online = matches!(s.link, Link::Online(_));
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
-    // Keyed so headless tests can tell whether the case is drawn at all: it is hidden while no
-    // printer is connected, but its look is untouched when it is shown.
+    // Keyed so headless tests can tell that the case is drawn.
     let mut m = col().key("printer-case").w(MACHINE_W).h(MACHINE_H);
     if let Some(art) = &s.printer_art {
         m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
@@ -2096,13 +2178,95 @@ fn printer_body(s: &App, armed: bool) -> El {
     }
     // No controls are built here: the Print key lives in a footer row under the scene
     // (`print_footer`). Only the lamp stays as the case's live part.
-    let lamp = el()
-        .absolute(278.0, 200.0)
-        .size(44.0, 12.0)
-        .radius(6.0)
-        .fill(light)
-        .shadow(0.0, 16.0, light.alpha(0.85));
-    m.child(lamp)
+    let (x, y, w, h) = BUTTON;
+    let mut lamp = el().key("printer-button").absolute(x, y).size(w, h).radius(h / 2.0).fill(light);
+    if coach.is_none_or(|c| c.light != Light::Off) {
+        lamp = lamp.shadow(0.0, 16.0, light.alpha(0.85));
+    }
+    let plug = coach.map_or(1.0, |c| c.plug);
+    let out = (1.0 - plug) * travel;
+    let (x, y, w, h) = CABLE;
+    // The plug leans 18 degrees, and slides along itself.
+    let mut cable = el().key("printer-cable").absolute(x, y).size(w, h).offset(out, out * 0.325).opacity((plug * 2.0).min(1.0));
+    if let Some(art) = &s.cable_art {
+        cable = cable.pixels_fit(art.pixels(), SurfaceFit::Fit);
+    }
+    m.child(lamp).child(cable)
+}
+
+/// The ring round the button, filled clockwise from the top as far as `done` (0 to 1).
+fn hold_ring(size: f32, width: f32, done: f32) -> Shape {
+    const STEPS: f32 = 72.0;
+    let (c, r) = (size / 2.0, (size - width) / 2.0);
+    let n = (STEPS * done).ceil().max(1.0);
+    let points: Vec<[f32; 2]> = (0..=n as u32)
+        .map(|i| {
+            let a = std::f32::consts::TAU * done * i as f32 / n - std::f32::consts::FRAC_PI_2;
+            [c + r * a.cos(), c + r * a.sin()]
+        })
+        .collect();
+    Shape::new().stroke(points, width, style::linked())
+}
+
+/// How to switch the printer on, over the front of its case: a hand holding the button, a ring that
+/// fills round it, and "3 s" with the seconds counted. `None` as soon as the printer is there. Only
+/// the front of the case is covered, never the ticket, and no press is taken. `turned` keeps the
+/// words upright on a case that lies on its side.
+fn coach_layer(s: &App, k: f32, turned: bool) -> Option<El> {
+    const RING: f32 = 88.0;
+    const RING_W: f32 = 7.0;
+    const CHIP: (f32, f32) = (136.0, 34.0);
+    let c = s.coach()?;
+    let h = MACHINE_H - COACH_TOP;
+    let mut layer = col().key("coach").w(MACHINE_W).h(h);
+    if let Some(done) = c.hold {
+        let (cx, cy) = (BUTTON.0 + BUTTON.2 / 2.0, BUTTON.1 + BUTTON.3 / 2.0 - COACH_TOP);
+        layer = layer.child(
+            canvas(hold_ring(RING, RING_W, done))
+                .key("coach-ring")
+                .absolute(cx - RING / 2.0, cy - RING / 2.0)
+                .size(RING, RING)
+                .radius(RING / 2.0)
+                .border(RING_W, Color::BLACK.alpha(0.28)),
+        );
+    }
+    let (x, y, fw, fh) = FINGER;
+    let back = 1.0 - c.finger;
+    let mut hand = el()
+        .key("coach-finger")
+        .absolute(x, y - COACH_TOP)
+        .size(fw, fh)
+        .offset(FINGER_BACK.0 * back, FINGER_BACK.1 * back)
+        .opacity(c.finger);
+    if let Some(art) = &s.finger_art {
+        hand = hand.pixels_fit(art.pixels(), SurfaceFit::Fit);
+    }
+    layer = layer.child(hand);
+    if c.finger > 0.0 {
+        let counted = (1..=crate::app::coach::HOLD as u8).fold(row().key("coach-count").gap(8.0).center_y(), |r, n| {
+            r.child(text(n.to_string()).font(rune::TextStyle::new(14.0, 700.0)).color(if n <= c.count { coral() } else { dim() }))
+        });
+        // Upright, over the ring; on a case lying on its side, beside the ring instead.
+        let (mx, my) = if turned { (190.0, h / 2.0) } else { (MACHINE_W / 2.0, 4.0 + CHIP.1 / 2.0) };
+        let mut chip = row()
+            .key("coach-chip")
+            .absolute(mx - CHIP.0 / 2.0, my - CHIP.1 / 2.0)
+            .size(CHIP.0, CHIP.1)
+            .center()
+            .gap(14.0)
+            .radius(CHIP.1 / 2.0)
+            .fill(panel())
+            .opacity(c.finger)
+            .child(text(format!("{:.0} s", crate::app::coach::HOLD)).key("coach-seconds").font(rune::TextStyle::new(20.0, 700.0)).color(ink()))
+            .child(counted);
+        if turned {
+            chip = chip.rotate(std::f32::consts::FRAC_PI_2);
+        }
+        layer = layer.child(chip);
+    }
+    // The box is as big as it is drawn, so on a shrunk case it does not reach up over the ticket.
+    let layer = if k < 0.999 { col().w(MACHINE_W * k).h(h * k).child(layer.scale(k).origin(0.0, 0.0)) } else { layer };
+    Some(col().items_center().pin(Some(0.0), None, Some(0.0), Some(0.0)).child(layer).a11y_hidden().inert())
 }
 
 /// What happens on top of the printer and the ticket: the chrome lip of the slit, flames and heat
@@ -2343,10 +2507,9 @@ fn title_card(s: &App, fit: f32) -> El {
 /// place): the scene is one element, his layer another, so `view` can pin him over everything.
 fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
-    // There is no point drawing a printer when none is connected. The case (and its slit effects)
-    // only appears from Online onward; while Offline the stage keeps the ticket and
-    // the ghost, so there is still something to read and write on.
-    let case_visible = matches!(s.link, Link::Online(_));
+    // The case is always there: awaited, it shows how to switch the real one on (`coach_layer`).
+    // Its slit effects only come with a printer that is.
+    let online = matches!(s.link, Link::Online(_));
     let turned = has_paper && s.preview_turned();
     // A long ticket is scaled down to fit whole on the stage, never below half size; while a part
     // is being typed on it goes back to full size, and the sheet's window keeps the size it had
@@ -2427,11 +2590,12 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         // it a left pad equal to its right one for a plain ticket and a long one.
         let group_w = stage_group_w(MACHINE_W * k, w_px * fit);
         let mut pocket = col().key("stage-group").w(group_w);
-        // Only a connected printer has a body and slit effects. The sheet is pinned to the group's
-        // foot independently of those layers, so leaving them out moves nothing the user writes on.
-        if case_visible {
-            pocket = pocket.child(at_machine(printer_body(s, armed), k));
-        }
+        // The plug draws back only as far as the stage goes, never under the panels.
+        let free = stage_w.map_or(0.0, |w| (w - MACHINE_W * k) / 2.0 / k - CABLE_OUT);
+        let travel = if turned { 0.0 } else { free.clamp(0.0, CABLE_TRAVEL) };
+        // The sheet is pinned to the group's foot independently of the case and what is over it, so
+        // none of them moves what the user writes on.
+        pocket = pocket.child(at_machine(printer_body(s, armed, travel), k));
         pocket = pocket.child(
             col()
                 .items_center()
@@ -2441,8 +2605,11 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
                 // a line that grows would push the box up from under the caret. It scrolls instead.
                 .child(col().items_center().child(sheet).scroll(ScrollSpec { stick_bottom: s.editing.is_none() }).shrink().min_h(0.0)),
         );
-        if case_visible {
+        if online {
             pocket = pocket.child(at_machine(if k < 0.999 { col() } else { printer_fx(s, armed) }, k));
+        }
+        if let Some(coach) = coach_layer(s, k, turned) {
+            pocket = pocket.child(coach);
         }
         if turned {
             pocket.w(MACHINE_W).h(frame_h).scale(group_k).rotate(-std::f32::consts::FRAC_PI_2)
@@ -2479,7 +2646,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             let tw = preview_w(s) * fit;
             let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
             let ticket = ((w - tw) / 2.0, dh - ticket_floor - shown, tw, shown);
-            let case_right = w / 2.0 + MACHINE_W * k / 2.0;
+            // What of the printer the ghost keeps off: its front and its cable.
+            let front_h = (MACHINE_H - SLIT_FRONT) * k;
+            let front = ((w - MACHINE_W * k) / 2.0, dh - front_h, (MACHINE_W + CABLE_OUT) * k, front_h);
             let (line, typing) = s.ghost_line_shown();
             // The card takes the room the stage leaves beside the paper, up to its widest: a
             // narrow window gets a taller, narrower bubble rather than a clipped one.
@@ -2500,7 +2669,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             // A place the user dragged it to wins over the round of spots; the next drift clears it.
             let place = match s.ghost_at {
                 Some(at) => GhostPlace::Whole(room.clamp(at, stack)),
-                None => match ghost_place(s.ghost_spot, (w, h), stack, ticket, case_right) {
+                None => match ghost_clear_of_case(s.ghost_spot, (w, h), stack, ticket, front) {
                     GhostPlace::Whole(at) => GhostPlace::Whole(room.clamp(in_window(at), stack)),
                     GhostPlace::Face(at) => GhostPlace::Face(room.clamp(in_window(at), (GHOST_BODY_W, GHOST_BODY_H))),
                     GhostPlace::Hidden => GhostPlace::Hidden,
@@ -2691,16 +2860,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(ghost) = drag_ghost(s) {
         body = body.child(ghost);
     }
-    // Which build this is, bottom-right over the background and clear of the ticket. Pinned (not
-    // laid out in the column), so resizing the window does not move it, and plain text with no
-    // press handler, so clicks go through to whatever is under it.
-    body = body.child(
-        text(version::short())
-            .font(STAMP_FONT)
-            .color(style::dim_soft())
-            .pin(None, None, Some(18.0), Some(10.0))
-            .help(version::long()),
-    );
     // Ctrl+V of an image: the root hears every clipboard form when no text field has focus, so a
     // picture becomes the source and switches to Image. Plain text still goes to the focused field
     // first — this handler only looks at the image form and never touches the text. It has to sit

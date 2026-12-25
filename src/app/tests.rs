@@ -824,6 +824,55 @@ use crate::voice;
     }
 
     #[test]
+    fn a_press_on_feed_moves_the_paper_one_line_and_prints_nothing() {
+        let (mut app, mut rx) = online_app();
+        app.feed_line();
+        let Ok(Cmd::Print(packets)) = rx.try_recv() else { panic!("a feed") };
+        assert_eq!(packets, protocol::feed_only(24));
+        assert_eq!(packets.iter().filter(|p| p.starts_with(&[0x1B, 0x4A])).count(), 1, "one advance");
+        assert!(!packets.iter().any(|p| p.starts_with(&[0x1D, 0x76])), "and no picture");
+        // Impatient presses do not pile up: the next one counts once this one is done.
+        app.feed_line();
+        app.apply(Event::Progress(0.5));
+        app.feed_line();
+        assert!(rx.try_recv().is_err(), "still moving");
+        app.apply(Event::PrintDone);
+        app.feed_line();
+        assert!(rx.try_recv().is_ok() && rx.try_recv().is_err(), "one more line");
+    }
+
+    #[test]
+    fn feed_sends_nothing_while_the_printer_is_awaited() {
+        let (mut app, mut rx) = online_app();
+        app.link = Link::Offline;
+        assert!(!app.can_feed());
+        app.feed_line();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.printing, Printing::Idle);
+    }
+
+    #[test]
+    fn the_demonstration_runs_only_while_the_printer_is_awaited() {
+        let mut app = App { clock: 100.0, ..App::default() };
+        assert_eq!(app.coach(), Some(coach::Coach::STILL), "no effects: one still picture");
+        assert!(!app.coach_moves());
+        app.fx_on = true;
+        app.waiting_since = 100.0;
+        assert!(app.coach_moves());
+        assert_eq!(app.coach(), Some(coach::Coach::at(0.0)));
+        assert!(app.tick_interval().is_some(), "it needs frames");
+        app.coach_at = Some(coach::HALF_WAY);
+        assert!(!app.coach_moves(), "held for a snapshot");
+        assert_eq!(app.coach(), Some(coach::Coach::at(coach::HALF_WAY)));
+        app.coach_at = None;
+        app.apply(Event::Connected("p".into()));
+        assert_eq!(app.coach(), None, "the finger leaves as soon as the printer is there");
+        app.clock = 130.0;
+        app.apply(Event::Disconnected);
+        assert_eq!(app.coach(), Some(coach::Coach::at(0.0)), "and it starts over when it goes away");
+    }
+
+    #[test]
     fn a_print_walks_from_sending_to_running_to_done_with_the_clock_stamp() {
         let (mut app, mut rx) = online_app();
         app.text = TextEdit::new("hello");
@@ -1073,6 +1122,8 @@ use crate::voice;
         app.clock = TAGLINE_RISE;
         assert_eq!(app.tick_interval(), None, "effects off: the view never ticks on its own");
         app.fx_on = true;
+        // Awaited, the printer shows how it is switched on, and that moves.
+        app.link = Link::Online("p".into());
         app.refresh();
         assert!(app.composed.is_ok(), "the blank sheet keeps the paper on the stage");
         assert_eq!(app.tick_interval(), None, "no preview picture without a window: nothing floats on its own");
@@ -1807,6 +1858,7 @@ and another one"));
         app.clock = 16.5;
         assert_eq!(app.smoke(), 0.0);
         app.composed = Ok(Bitmap::blank(5));
+        app.link = Link::Online("p".into());
         assert_eq!(app.tick_interval(), None, "and the window rests again (with a ticket on the paper)");
         app.fx_on = false;
         app.clock = 11.5;

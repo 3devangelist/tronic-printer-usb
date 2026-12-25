@@ -634,31 +634,66 @@ fn the_footer_fits_the_stage_and_stays_below_the_printer() {
     }
 }
 
-// ---- TP-159: no printer case until one is connected ------------------------
+// ---- The printer case: awaited, it shows how to switch the real one on -----
 //
-// The printer is hidden while nothing is connected; the stage must still hold the ghost (the
-// empty state) or the ticket people are writing on. The case is keyed by `printer_body` so the
-// headless tree can say whether it was drawn at all.
+// The stage must hold the ghost (the empty state) or the ticket people are writing on, whatever
+// the printer does. The finger is there only while the printer is awaited, and off the paper.
 #[test]
-fn the_printer_case_only_shows_once_a_printer_is_connected() {
-    // Offline is the default link: the empty scene keeps the ghost but draws no case.
+fn the_printer_case_always_shows_and_the_finger_only_while_it_is_awaited() {
+    // Offline is the default link.
     let (offline, _) = scene_at(1140.0, scene_text);
-    assert!(!offline.contains_key("printer-case"), "the offline stage still draws a printer case");
+    for key in ["printer-case", "printer-cable", "coach-finger", "coach-ring", "coach-seconds"] {
+        assert!(offline.contains_key(key), "the waiting stage has no {key}");
+    }
     assert!(offline.contains_key("ghost-face"), "the offline stage lost its ghost");
 
-    // A written ticket keeps its paper while offline, with the case still gone.
+    // A written ticket keeps its paper while offline, clear of the demonstration.
     let (offline_paper, _) = scene_at(1140.0, |s: &mut App| {
         s.text = rune::TextEdit::new("Hello from Windows!");
         s.refresh();
     });
     assert!(offline_paper.contains_key("paper"), "the offline stage lost its paper");
-    assert!(!offline_paper.contains_key("printer-case"), "an offline ticket still draws a printer case");
+    let (sheet, coach) = (offline_paper["paper"], offline_paper["coach"]);
+    assert!(coach[1] >= sheet[1] + sheet[3] - 1.0, "the demonstration {coach:?} is over the paper {sheet:?}");
 
-    // From Online onward the case is back.
+    // Detected: the case and its cable stay, the finger is gone.
     let (online, _) = scene_at(1140.0, |s: &mut App| {
         s.link = Link::Online(usb::NAME.into());
     });
-    assert!(online.contains_key("printer-case"), "the online stage lost its printer case");
+    assert!(online.contains_key("printer-case") && online.contains_key("printer-cable"), "the online stage lost its printer case");
+    assert!(!online.keys().any(|k| k.starts_with("coach")), "the finger is still there");
+}
+
+#[test]
+fn the_ghost_keeps_off_the_front_of_the_case_when_it_can() {
+    let (w, h) = (900.0, 600.0);
+    let t = ((w - 400.0) / 2.0, 200.0, 400.0, 196.0);
+    let front = ((w - MACHINE_W) / 2.0, h - 204.0, MACHINE_W + CABLE_OUT, 204.0);
+    let stack = (140.0, 170.0);
+    for spot in 0..crate::app::GHOST_SPOTS {
+        let (at, size) = match ghost_clear_of_case(spot, (w, h), stack, t, front) {
+            GhostPlace::Whole(at) => (at, stack),
+            GhostPlace::Face(at) => (at, (GHOST_BODY_W, GHOST_BODY_H)),
+            GhostPlace::Hidden => panic!("spot {spot}: there is room"),
+        };
+        assert!(!covers(at, size, front) && !covers(at, size, t), "spot {spot}: {at:?}");
+    }
+}
+
+#[test]
+fn the_hold_ring_is_a_real_ring() {
+    assert!(!hold_ring(88.0, 7.0, 0.0).is_empty() && !hold_ring(88.0, 7.0, 1.0).is_empty());
+}
+
+#[test]
+fn the_version_and_the_feed_key_stand_in_the_footer() {
+    for width in SCENE_WIDTHS {
+        let (named, _) = scene_at(width, scene_text);
+        let footer = named["stage-footer"];
+        let (stamp, feed, print) = (named["version-stamp"], named["feed"], named["print"]);
+        assert!(stamp[0] >= footer[0] - 1.0 && stamp[0] + stamp[2] <= feed[0] + 1.0, "@{width}: {stamp:?} runs into {feed:?}");
+        assert!(feed[0] + feed[2] <= print[0] + 1.0 && print[0] + print[2] <= footer[0] + footer[2] + 1.0, "@{width}: {feed:?} {print:?}");
+    }
 }
 
 // ---- TP-150: UI interaction tests over the real headless tree -------------
@@ -1968,7 +2003,7 @@ fn the_frame_pills_stay_inside_the_settings_card() {
 #[test]
 fn the_lamp_says_waiting_detected_or_printing() {
     let there = Link::Online(usb::NAME.into());
-    assert_eq!(lamp_color(&there, false), style::linked(), "detected and idle is blue");
+    assert_eq!(lamp_color(&there, false), style::linked(), "detected and idle is green");
     assert_eq!(lamp_color(&there, true), amber(), "printing is amber");
     assert_eq!(lamp_color(&Link::Offline, false), dim(), "waiting is grey");
 }
@@ -2009,10 +2044,12 @@ fn pill_fill(rt: &rune::Runtime<App>) -> Color {
 }
 
 #[test]
-fn the_indicator_turns_blue_when_the_printer_shows_up_and_grey_again_when_it_leaves() {
+fn the_indicator_turns_green_when_the_printer_shows_up_and_grey_again_when_it_leaves() {
     let mut rt = picked_scene(|s: &mut App| { s.drawer_open = false; });
     assert!(has_text(&rt, "Waiting for the printer"), "it says it is waiting");
-    assert!(has_text(&rt, voice::WAITING_HINT), "and how to wake the printer, whole");
+    for line in voice::WAITING_STEPS.into_iter().chain([voice::WAITING_NOTE]) {
+        assert!(has_text(&rt, line), "and how to wake the printer, whole: {line}");
+    }
     assert_ne!(pill_fill(&rt), style::linked());
     assert!(!has_key(&rt, "status-battery"));
 
@@ -2022,8 +2059,8 @@ fn the_indicator_turns_blue_when_the_printer_shows_up_and_grey_again_when_it_lea
     settle(&mut rt);
     assert!(has_text(&rt, voice::DETECTED));
     assert!(has_text(&rt, "87%"), "the battery is there to read");
-    assert_eq!(pill_fill(&rt), style::linked(), "a solid blue");
-    assert!(!has_text(&rt, voice::WAITING_HINT), "the hint has done its job");
+    assert_eq!(pill_fill(&rt), style::linked(), "a solid green");
+    assert!(!has_key(&rt, "waiting-steps"), "the steps have done their job");
 
     rt.state.printing = crate::app::Printing::Running { progress: 0.42 };
     rt.invalidate();

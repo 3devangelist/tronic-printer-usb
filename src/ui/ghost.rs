@@ -3,7 +3,7 @@
 use rune::tok::type_;
 use rune::{Color, Drag, El, Phase, Tx, col, el, memo, row, text};
 
-use crate::app::App;
+use crate::app::{App, GHOST_SPOTS};
 use crate::style;
 use crate::voice;
 
@@ -14,9 +14,9 @@ use super::{MACHINE_W, STAGE_PAD};
 const GHOST_W: f32 = 340.0;
 const GHOST_SIDE_W: f32 = 260.0;
 /// The gap between the printer's case and the bubble beside it, and how far the bubble is
-/// lifted off the floor (so its tail points at the case, not at the desk).
+/// lifted off the floor (so its tail points at the case, and the cable passes under it).
 const GHOST_SIDE_GAP: f32 = 16.0;
-const GHOST_SIDE_LIFT: f32 = 64.0;
+const GHOST_SIDE_LIFT: f32 = 110.0;
 /// The room the stage's inside needs to stand the bubble beside the printer without moving it:
 /// the machine, both sides, and a last gap so the bubble never touches the stage's edge.
 pub(crate) const GHOST_SIDE_MIN_W: f32 = MACHINE_W + 2.0 * (GHOST_SIDE_W + GHOST_SIDE_GAP) + GHOST_SIDE_GAP;
@@ -436,6 +436,21 @@ pub(crate) enum GhostPlace {
     Whole((f32, f32)),
     Face((f32, f32)),
     Hidden,
+}
+
+/// [`ghost_place`], keeping off the `front` of the case too (its rectangle, cable included): the
+/// button and the hand that shows how to press it are there to be seen. Each of the spots gets its
+/// chance; with none clear of it, the ghost only keeps off the ticket, as it must.
+pub(crate) fn ghost_clear_of_case(spot: u8, inside: (f32, f32), stack: (f32, f32), ticket: (f32, f32, f32, f32), front: (f32, f32, f32, f32)) -> GhostPlace {
+    let place = |n: u8| ghost_place((spot + n) % GHOST_SPOTS, inside, stack, ticket, front.0 + front.2);
+    (0..GHOST_SPOTS)
+        .map(place)
+        .find(|place| match *place {
+            GhostPlace::Whole(at) => !covers(at, stack, front),
+            GhostPlace::Face(at) => !covers(at, (GHOST_BODY_W, GHOST_BODY_H), front),
+            GhostPlace::Hidden => true,
+        })
+        .unwrap_or_else(|| place(0))
 }
 
 /// Where the floating ghost stands in the stage's inside. `spot` is the one it picked; the others

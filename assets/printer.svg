@@ -1,86 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 290" width="600" height="290">
-  <!-- The Tronic pocket printer: a soft white cube. The paper leaves a slit across the top seam.
-       The app lays live parts on top of this picture at fixed spots, so keep these numbers:
-       slit x 64..536, y 78..86 (front lip at y 86); status lamp socket at (274, 196) 52x20. -->
+  <!-- The Tronic pocket printer, with the proportions of a photo of the real one: a white pebble, the
+       paper 77% of its width, the lit button 17%. The app lays live parts on top of this picture at
+       fixed spots, so keep these numbers: slit x 64..536, y 78..86 (front lip at y 86); button
+       socket at (246, 217) 108x38, its light at (250, 221) 100x30; USB-C port centred at (561, 187). -->
   <defs>
     <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.35" stop-color="#f7f7f5"/>
-      <stop offset="0.75" stop-color="#e6e6e3"/>
-      <stop offset="1" stop-color="#c8c8c4"/>
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.45" stop-color="#f7f6f4"/>
+      <stop offset="0.78" stop-color="#e9e8e5"/><stop offset="1" stop-color="#c6c5c1"/>
     </linearGradient>
     <linearGradient id="sides" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#000" stop-opacity="0.18"/>
-      <stop offset="0.12" stop-color="#000" stop-opacity="0"/>
-      <stop offset="0.88" stop-color="#000" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0.18"/>
-    </linearGradient>
-    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#f1f1ee"/>
+      <stop offset="0" stop-color="#000" stop-opacity="0.22"/><stop offset="0.13" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0.87" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.22"/>
     </linearGradient>
     <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#000" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0" stop-color="#000" stop-opacity="0.55"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="spec" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#fff" stop-opacity="0.8"/>
-      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0" stop-color="#fff" stop-opacity="0.95"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="socket" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#bdbdb9"/>
-      <stop offset="1" stop-color="#ffffff"/>
+      <stop offset="0" stop-color="#b4b3af"/><stop offset="1" stop-color="#ffffff"/>
     </linearGradient>
-    <clipPath id="shell"><path d="M100 36 C160 14,440 14,500 36 C562 58,576 112,574 168 C572 236,540 262,460 266 L140 266 C60 262,28 236,26 168 C24 112,38 58,100 36Z"/></clipPath>
+    <clipPath id="shell"><path d="M300 12 C452 12,548 30,578 88 C606 144,602 206,562 238 C526 266,440 272,300 272 C160 272,74 266,38 238 C-2 206,-6 144,22 88 C52 30,148 12,300 12Z"/></clipPath>
   </defs>
 
   <!-- ground shadow -->
-  <ellipse cx="300" cy="272" rx="270" ry="15" fill="url(#shadow)"/>
+  <ellipse cx="300" cy="273" rx="285" ry="15" fill="url(#shadow)"/>
+
+  <!-- the small catch that sticks out of the right side -->
+  <rect x="586" y="118" width="12" height="34" rx="4" fill="#efeeeb" stroke="#000" stroke-opacity="0.16"/>
 
   <!-- body -->
   <g clip-path="url(#shell)">
     <rect width="600" height="290" fill="url(#body)"/>
     <rect width="600" height="290" fill="url(#sides)"/>
-    <!-- light bouncing up from the desk -->
-    <ellipse cx="300" cy="262" rx="230" ry="26" fill="#fff" opacity="0.45"/>
-    <ellipse cx="300" cy="250" rx="200" ry="10" fill="#000" opacity="0.06"/>
+    <ellipse cx="430" cy="140" rx="120" ry="30" fill="url(#spec)"/>
+    <ellipse cx="190" cy="46" rx="170" ry="24" fill="url(#spec)"/>
+    <!-- the base: a band all round, under a fine joint -->
+    <path d="M-10 176 C70 214,190 211,300 211 C410 211,530 214,610 176 V300 H-10Z" fill="#000" opacity="0.035"/>
+    <path d="M-10 176 C70 214,190 211,300 211 C410 211,530 214,610 176" fill="none" stroke="#000" stroke-opacity="0.2" stroke-width="1.6"/>
+    <path d="M-10 178 C70 216,190 213,300 213 C410 213,530 216,610 178" fill="none" stroke="#fff" stroke-width="1.4"/>
+    <!-- the lid's joint, from each end of the blade round to the sides -->
+    <path d="M536 82 C566 86,584 104,592 136" fill="none" stroke="#000" stroke-opacity="0.2" stroke-width="1.6"/>
+    <path d="M64 82 C34 86,16 104,8 136" fill="none" stroke="#000" stroke-opacity="0.2" stroke-width="1.6"/>
   </g>
-  <path d="M100 36 C160 14,440 14,500 36 C562 58,576 112,574 168 C572 236,540 262,460 266 L140 266 C60 262,28 236,26 168 C24 112,38 58,100 36Z" fill="none" stroke="#000" stroke-opacity="0.1" stroke-width="1.5"/>
+  <path d="M300 12 C452 12,548 30,578 88 C606 144,602 206,562 238 C526 266,440 272,300 272 C160 272,74 266,38 238 C-2 206,-6 144,22 88 C52 30,148 12,300 12Z" fill="none" stroke="#000" stroke-opacity="0.12" stroke-width="1.5"/>
 
-  <!-- top face -->
-  <path d="M104 40 C164 20,436 20,496 40 C546 58,562 92,552 120 C500 138,100 138,48 120 C38 92,54 58,104 40Z" fill="url(#top)"/>
-  <ellipse cx="200" cy="58" rx="160" ry="26" fill="url(#spec)" opacity="0.8"/>
-  <!-- the crease where the top rolls into the front -->
-  <path d="M48 121 C100 139,500 139,552 121" fill="none" stroke="#fff" stroke-width="1.2" opacity="0.85"/>
-  <path d="M48 122.5 C100 140.5,500 140.5,552 122.5" fill="none" stroke="#000" stroke-opacity="0.08" stroke-width="2"/>
-
-  <!-- the seam between lid and base, with a small hinge tab at each end -->
-  <path d="M44 82 H556" stroke="#cfcfcb" stroke-width="1.5"/>
-  <rect x="30" y="75" width="16" height="14" rx="4" fill="#f4f4f2" stroke="#000" stroke-opacity="0.12"/>
-  <rect x="554" y="75" width="16" height="14" rx="4" fill="#f4f4f2" stroke="#000" stroke-opacity="0.12"/>
-
-  <!-- the paper slit -->
-  <rect x="64" y="78" width="472" height="8" rx="4" fill="#0b0b10"/>
-  <rect x="64" y="78" width="472" height="3" rx="1.5" fill="#000" opacity="0.4"/>
+  <!-- the paper slit, with the toothed blade behind it -->
+  <path d="M64 78 L68 74 L72 78 L76 74 L80 78 L84 74 L88 78 L92 74 L96 78 L100 74 L104 78 L108 74 L112 78 L116 74 L120 78 L124 74 L128 78 L132 74 L136 78 L140 74 L144 78 L148 74 L152 78 L156 74 L160 78 L164 74 L168 78 L172 74 L176 78 L180 74 L184 78 L188 74 L192 78 L196 74 L200 78 L204 74 L208 78 L212 74 L216 78 L220 74 L224 78 L228 74 L232 78 L236 74 L240 78 L244 74 L248 78 L252 74 L256 78 L260 74 L264 78 L268 74 L272 78 L276 74 L280 78 L284 74 L288 78 L292 74 L296 78 L300 74 L304 78 L308 74 L312 78 L316 74 L320 78 L324 74 L328 78 L332 74 L336 78 L340 74 L344 78 L348 74 L352 78 L356 74 L360 78 L364 74 L368 78 L372 74 L376 78 L380 74 L384 78 L388 74 L392 78 L396 74 L400 78 L404 74 L408 78 L412 74 L416 78 L420 74 L424 78 L428 74 L432 78 L436 74 L440 78 L444 74 L448 78 L452 74 L456 78 L460 74 L464 78 L468 74 L472 78 L476 74 L480 78 L484 74 L488 78 L492 74 L496 78 L500 74 L504 78 L508 74 L512 78 L516 74 L520 78 L524 74 L528 78 L532 74 L536 78 V86 H64Z" fill="#2a2a2e"/>
+  <rect x="64" y="78" width="472" height="8" rx="2" fill="#0f0f13"/>
   <path d="M66 87.5 H534" stroke="#fff" stroke-width="1" opacity="0.9"/>
 
-  <!-- a small mark on the back half of the top: the brand, as a row of bars (no fonts in the picture) -->
-  <g fill="#d0d0cc" transform="translate(300 52) scale(1 0.5) rotate(180)">
-    <rect x="-44" y="-8" width="10" height="3" rx="1"/><rect x="-41" y="-8" width="3" height="16" rx="1"/>
-    <rect x="-28" y="-8" width="3" height="16" rx="1"/><rect x="-28" y="-8" width="10" height="3" rx="1"/>
-    <rect x="-12" y="-8" width="10" height="3" rx="1"/><rect x="-12" y="-8" width="3" height="16" rx="1"/><rect x="-12" y="5" width="10" height="3" rx="1"/>
-    <rect x="4" y="-8" width="3" height="16" rx="1"/><rect x="4" y="-8" width="10" height="3" rx="1"/><rect x="11" y="-8" width="3" height="9" rx="1"/>
-    <rect x="22" y="-8" width="10" height="3" rx="1"/><rect x="22" y="-8" width="3" height="16" rx="1"/><rect x="22" y="5" width="10" height="3" rx="1"/><rect x="29" y="-8" width="3" height="16" rx="1"/>
-  </g>
+  <!-- the button's socket, on the base; the app lights it -->
+  <rect x="246" y="218.5" width="108" height="38" rx="19" fill="#000" opacity="0.12"/>
+  <rect x="246" y="217" width="108" height="38" rx="19" fill="url(#socket)"/>
+  <rect x="250" y="221" width="100" height="30" rx="15" fill="#d9d9d5"/>
 
-  <!-- the status lamp's socket, low on the front -->
-  <rect x="274" y="196" width="52" height="20" rx="10" fill="#000" opacity="0.12" transform="translate(0 1.5)"/>
-  <rect x="274" y="196" width="52" height="20" rx="10" fill="url(#socket)"/>
-  <rect x="278" y="200" width="44" height="12" rx="6" fill="#1d2a24"/>
-
-  <!-- USB-C on the right flank -->
-  <g transform="translate(540 192) rotate(-12)">
-    <rect x="-12" y="-4.5" width="24" height="9" rx="4.5" fill="#2b2b31"/>
-    <rect x="-7" y="-1" width="14" height="2" rx="1" fill="#6a6a72"/>
+  <!-- USB-C port on the right side -->
+  <g transform="translate(561 187) rotate(-12)">
+    <rect x="-19.5" y="-8" width="39" height="16" rx="8" fill="#26262b"/>
+    <rect x="-12" y="-2.2" width="24" height="4.4" rx="2.2" fill="#5b5b62"/>
   </g>
 </svg>

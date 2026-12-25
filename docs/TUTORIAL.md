@@ -12,12 +12,13 @@ This version of the app is still being finished, so a name on the screen may dif
 
 1. Put the paper in and close the lid.
 2. Connect the USB cable **straight to a port on the PC**, without a hub.
+   The light shows red, steady or blinking, while it charges, and turns green once it is charged.
 3. The cable alone is **not** enough for Windows to see the printer: it has to be switched on.
-   Hold its button for about 3 seconds. Two presses with the printer off were not enough.
-   <!-- CONFIRMAR: toque longo -->
+   Hold its button until the light **starts blinking**, about 3 seconds. Two presses with the printer
+   off were not enough.
 
-Do not go by the green light: steady green with the cable in may only mean that the battery is charged,
-even with the printer off. Go by what the app says.
+The light starts blinking when the printer switches on, and stays steady after a print. Steady green can
+also mean that it is off and charged, so go by the app: **Tronic detected** means it is on and ready.
 
 ### 2. Open the app
 
@@ -25,10 +26,10 @@ Install it, or extract the portable version ([where to download](../README.md#do
 **Tronic Printer USB** (`tronic-printer.exe`).
 
 - **Waiting for the printer**, in grey: the PC does not see it yet. Go back to step 1.
-- **Tronic detected**, in blue: ready. The blue is in the app; the printer's own light does not change.
+- **Tronic detected**, in green, like the light of the printer on the cable: ready.
 
 <!-- CAPTURA: app a mostrar "Waiting for the printer" em cinzento -->
-<!-- CAPTURA: app a mostrar "Tronic detected" em azul -->
+<!-- CAPTURA: app a mostrar "Tronic detected" em verde -->
 
 ### 3. Your first label
 
@@ -36,8 +37,12 @@ Install it, or extract the portable version ([where to download](../README.md#do
 2. Click the paper in the middle and type, for example, `Hello`.
 3. On the right, in **Theme settings**, choose the font, the size and the alignment.
 
-The paper on the screen shows what will be printed. For a QR code, choose **Codes** instead and type the
-text or the link.
+The paper on the screen shows what will be printed.
+
+- **A different font on each line:** turn on **Style each line**, click a line and choose its font, size,
+  bold, alignment or black background.
+- **A QR code on the same label:** turn on the **QR code** card and type a text, a link or a Wi-Fi network.
+  For a code on its own, choose **Codes** on the left.
 
 <!-- CAPTURA: etiqueta "Hello" com a pré-visualização -->
 
@@ -47,7 +52,7 @@ text or the link.
    number of copies and the blank paper left at the end (**Space after**).
 2. Press **Print**, or **Ctrl+P**.
 
-Start with a short label. Labels longer than 37 mm have not been proven on paper yet.
+Start with a short label. Labels up to 51 mm have been proven on paper; longer ones have not.
 
 <!-- CAPTURA: Print settings e o botão Print -->
 
@@ -78,7 +83,7 @@ picture on this PC) and `printer_status` (is the printer ready?). The first thre
 |---|---|
 | The app stays on "Waiting for the printer" | Switch the printer on (step 1). Try another USB port on the PC, without a hub, and another cable: some only charge. |
 | Steady green light, but the app does not see it | It may be off and only charged. Switch it on. |
-| Flashing red light | Low battery, according to the manual. Leave it charging. |
+| Flashing red light | With the cable in, it is charging. Without it, the battery is low. |
 | Steady red light | Charging, lid open or too hot. Close the lid and let it cool down. |
 | You do not know whether the printer itself works | With it on, press the button twice: it prints a test page with a QR code, without the PC. |
 | It prints, but the paper comes out blank | Thermal paper prints on one side only. Turn the roll over. |
@@ -95,12 +100,13 @@ aqui. A app está em inglês; os nomes a **negrito** são os que vês no ecrã.
 
 1. Põe o papel e fecha a tampa.
 2. Liga o cabo USB **diretamente a uma porta do PC**, sem hub.
+   A luz fica vermelha, fixa ou a piscar, enquanto carrega, e só passa a verde quando está carregada.
 3. O cabo sozinho **não** chega para o Windows ver a impressora: é preciso acendê-la.
-   Mantém o botão premido cerca de 3 segundos. Dois toques com ela desligada não chegaram.
-   <!-- CONFIRMAR: toque longo -->
+   Mantém o botão premido até a luz **começar a piscar**, cerca de 3 segundos. Dois toques com ela
+   desligada não chegaram.
 
-Não te guies pela luz verde: verde fixo com o cabo ligado pode querer dizer só que a bateria está
-carregada, mesmo com a impressora desligada. Guia-te pelo que diz a app.
+A luz começa a piscar quando a impressora se liga, e fica fixa depois de imprimir. Verde fixo também pode
+querer dizer que está desligada e carregada, por isso guia-te pela app: **Tronic detected** quer dizer ligada e pronta.
 
 ### 2. Abrir a app
 
@@ -108,10 +114,10 @@ Instala-a, ou extrai a versão portátil ([onde descarregar](../README.md#descar
 **Tronic Printer USB** (`tronic-printer.exe`).
 
 - **Waiting for the printer** ("à espera da impressora"), a cinzento: o PC ainda não a vê. Volta ao passo 1.
-- **Tronic detected** ("Tronic detetada"), a azul: está pronta. O azul é na app; a luz da impressora não muda.
+- **Tronic detected** ("Tronic detetada"), a verde, como a luz da impressora no cabo: está pronta.
 
 <!-- CAPTURA: app a mostrar "Waiting for the printer" em cinzento -->
-<!-- CAPTURA: app a mostrar "Tronic detected" em azul -->
+<!-- CAPTURA: app a mostrar "Tronic detected" em verde -->
 
 ### 3. A primeira etiqueta
 
@@ -120,8 +126,12 @@ Instala-a, ou extrai a versão portátil ([onde descarregar](../README.md#descar
 3. À direita, em **Theme settings**, escolhe a fonte (**Font**), o tamanho (**Size**) e o alinhamento
    (**Align**).
 
-O papel no ecrã mostra o que vai ser impresso. Para um código QR, escolhe antes **Codes** e escreve o
-texto ou a ligação.
+O papel no ecrã mostra o que vai ser impresso.
+
+- **Uma fonte diferente em cada linha:** liga **Style each line**, clica numa linha e escolhe a fonte, o
+  tamanho, o negrito, o alinhamento ou o fundo preto dela.
+- **Um código QR na mesma etiqueta:** liga o cartão **QR code** e escreve um texto, uma ligação ou uma rede
+  Wi-Fi. Para um código sozinho, escolhe **Codes** à esquerda.
 
 <!-- CAPTURA: etiqueta "Olá" com a pré-visualização -->
 
@@ -131,7 +141,7 @@ texto ou a ligação.
    média ou escura), o número de cópias e o papel em branco no fim (**Space after**).
 2. Carrega em **Print**, ou em **Ctrl+P**.
 
-Começa por uma etiqueta curta. As etiquetas com mais de 37 mm ainda não foram provadas no papel.
+Começa por uma etiqueta curta. Já foram provadas no papel etiquetas até 51 mm; mais compridas ainda não.
 
 <!-- CAPTURA: Print settings e o botão Print -->
 
@@ -163,7 +173,7 @@ gastam papel a sério.
 |---|---|
 | A app fica em "Waiting for the printer" | Acende a impressora (passo 1). Experimenta outra porta USB do PC, sem hub, e outro cabo: alguns só carregam. |
 | Luz verde fixa, mas a app não a vê | Pode estar desligada e só carregada. Acende-a. |
-| Luz vermelha a piscar | Bateria fraca, segundo o manual. Deixa-a a carregar. |
+| Luz vermelha a piscar | Com o cabo ligado, está a carregar. Sem cabo, a bateria está fraca. |
 | Luz vermelha fixa | A carregar, tampa aberta ou demasiado quente. Fecha a tampa e deixa-a arrefecer. |
 | Não sabes se a impressora em si funciona | Com ela ligada, dá dois toques no botão: imprime uma página de teste com um QR, sem o PC. |
 | Imprime, mas o papel sai em branco | O papel térmico só imprime de um lado. Vira o rolo. |

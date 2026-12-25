@@ -326,6 +326,9 @@ mod tests {
         }
         expected.push(vec![0x1B, 0x4A, 0x50]);
         expected.push(vec![0x10, 0xFF, 0xF1, 0x45]);
+        // That job fed 80 dots; the app feeds `TEAR_OFF_DOTS`, and nothing else may differ.
+        assert_eq!(job_with_feed(&b, Density::Light, 80), expected);
+        *expected.iter_mut().rev().nth(1).unwrap() = vec![0x1B, 0x4A, TEAR_OFF_DOTS];
         assert_eq!(job(&b, Density::Light), expected);
     }
 

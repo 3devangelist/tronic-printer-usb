@@ -61,7 +61,7 @@ pub const SUPPORTED: bool = cfg!(any(windows, test));
 
 /// Said, everywhere, when a print is asked for and no printer is there.
 pub const NOT_THERE: &str = if SUPPORTED {
-    "The printer is not detected. Plug in the USB cable, then hold the printer's button for about 3 seconds."
+    "The printer is not detected. Plug in the USB cable, then hold the printer's button until its light starts blinking (about 3 seconds)."
 } else {
     "Printing over USB is not supported on this system yet."
 };

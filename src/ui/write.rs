@@ -50,6 +50,8 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
             // The frame sits outside the part, so it never crosses what the ticket printed there:
             // grown past the glyphs. It is the press target itself: press it to start writing there.
             let (bx, by, bw, bh) = outline_rect(x, y, w, h, full);
+            // Nothing on the paper yet: the frame is easier to see and says what it is for.
+            let blank = s.shows_blank_sheet();
             // A line with its own look is typed in the settings column, among its controls: a press
             // on the paper picks it there, and the picked one keeps its frame lit.
             if let Some(line) = line_of(&r.key) {
@@ -61,7 +63,8 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                         .size(bw, bh)
                         .radius(7.0)
                         .border(1.5, coral().alpha(if line == s.line_at { 0.6 } else { 0.12 }))
-                        .hover(coral().alpha(0.9))
+                        .hover(coral().alpha(HOVER))
+                        .children(blank.then(invitation))
                         .on_press_tx(move |s: &mut App, tx| {
                             s.right_open = Some(RightSection::Theme);
                             s.pick_line(line);
@@ -77,8 +80,9 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                     .absolute(bx, by)
                     .size(bw, bh)
                     .radius(7.0)
-                    .border(1.5, coral().alpha(0.12))
-                    .hover(coral().alpha(0.9))
+                    .border(1.5, coral().alpha(if blank { 0.6 } else { 0.12 }))
+                    .hover(coral().alpha(HOVER))
+                    .children(blank.then(invitation))
                     .on_press_tx(move |s: &mut App, tx| {
                         seed_box(s, &key);
                         s.edit_region(&key);
@@ -88,6 +92,20 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
         }
     }
     layer
+}
+
+/// How strongly a frame lights up under the pointer. The hover is laid over the whole frame, which
+/// can be the whole sheet: a tint, so the paper and what is printed on it stay in sight.
+const HOVER: f32 = 0.14;
+
+/// What an empty sheet says, in the middle of its frame.
+fn invitation() -> El {
+    row()
+        .w_full()
+        .h_full()
+        .center()
+        .child(text("Press here and type".to_string()).key("write-invitation").font(type_::BODY).color(style::paper_brown()))
+        .a11y_hidden()
 }
 
 /// Size of a pictogram's drag handle on the preview, in paper points (one dot is one point, so 40
@@ -118,7 +136,7 @@ pub(crate) fn icon_layer(s: &App, full: f32, fit: f32) -> El {
                 .size(ICON_HANDLE, ICON_HANDLE)
                 .radius(6.0)
                 .border(1.5, coral().alpha(0.18))
-                .hover(coral().alpha(0.9))
+                .hover(coral().alpha(HOVER))
                 .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
                     if d.cancelled() {
                         s.end_icon_drag();

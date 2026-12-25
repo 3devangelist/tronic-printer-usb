@@ -532,7 +532,7 @@ mod tests {
         desk.wait(3);
         let status = desk.status();
         assert!(status.starts_with("state=waiting connected=false"), "{status}");
-        assert!(status.contains("3 seconds") && status.contains("green light"), "it says how to wake it: {status}");
+        assert!(status.contains("starts blinking") && status.contains("green light"), "it says how to wake it: {status}");
         for (tool, args) in [("print_text", serde_json::json!({ "text": "hello" })), ("print_code", serde_json::json!({ "text": "hello" }))] {
             assert_eq!(desk.tool(tool, args), (usb::NOT_THERE.to_string(), true), "{tool}");
         }

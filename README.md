@@ -28,9 +28,9 @@ It is not affiliated with Lidl or Tronic.
 | | |
 |---|---|
 | Sending to the printer over USB | **Proven on paper**, with our separate test program |
-| This app printing over USB | **In progress**, not proven on paper yet |
-| Labels longer than 37 mm | Not proven on paper yet |
-| Fonts and sizes per paragraph, a QR code on any label | In progress |
+| This app printing over USB | **Proven on paper** (25 December 2026) |
+| Labels longer than 51 mm | Not proven on paper yet |
+| Fonts and sizes per paragraph with a QR code | **Proven on paper** over MCP; the screens for it are being finished |
 | Linux | Planned. No USB printing there yet, and untested |
 
 ### What it does
@@ -172,9 +172,9 @@ Não está afiliado com o Lidl nem com a Tronic.
 | | |
 |---|---|
 | Envio para a impressora por USB | **Provado no papel**, com o nosso programa de teste, à parte |
-| Esta app a imprimir por USB | **Em curso**, ainda não provado no papel |
-| Etiquetas com mais de 37 mm | Ainda não provadas no papel |
-| Fontes e tamanhos por parágrafo, código QR em qualquer etiqueta | Em curso |
+| Esta app a imprimir por USB | **Provado no papel** (25 de dezembro de 2026) |
+| Etiquetas com mais de 51 mm | Ainda não provadas no papel |
+| Fontes e tamanhos por parágrafo com código QR | **Provado no papel** por MCP; os ecrãs estão a ser acabados |
 | Linux | Planeado. Ainda sem impressão por USB e por testar |
 
 ### O que faz
