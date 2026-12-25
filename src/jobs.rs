@@ -4,10 +4,11 @@
 
 use std::path::PathBuf;
 
-use crate::app::{App, Link};
+use crate::app::{App, Link, PrinterView};
 use crate::jobspec::{Job, JobKind};
 use crate::protocol::{self, Bitmap};
 use crate::render::{self, Align, CodeKind, CodeOpts, Dither, EcLevel, FontChoice, PictureOpts, TextOpts, Theme};
+use crate::usb;
 
 /// A single printed thing longer than this needs `force`: it is almost always a mistake, and paper
 /// costs. The window, `tronic-print` and jobs from outside all stop here.
@@ -22,33 +23,7 @@ pub fn clamp_copies(copies: usize) -> usize {
 }
 
 fn font_of(name: &str) -> Option<FontChoice> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "sans" => FontChoice::Sans,
-        "bold" => FontChoice::Bold,
-        "mono" | "monospace" => FontChoice::Mono,
-        "serif" => FontChoice::Serif,
-        "script" | "handwriting" => FontChoice::Script,
-        _ => return None,
-    })
-}
-
-fn size_of(name: &str) -> Option<f32> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "s" | "small" => 22.0,
-        "m" | "medium" => 32.0,
-        "l" | "large" => 48.0,
-        "xl" | "huge" => 72.0,
-        _ => return None,
-    })
-}
-
-fn align_of(name: &str) -> Option<Align> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "left" => Align::Left,
-        "center" | "centre" => Align::Center,
-        "right" => Align::Right,
-        _ => return None,
-    })
+    FontChoice::by_id(&name.trim().to_ascii_lowercase())
 }
 
 fn look_of(name: &str) -> Option<Dither> {
@@ -86,10 +61,10 @@ fn bitmap_for(job: &Job) -> Result<Bitmap, String> {
             if let Some(f) = choice(job, "font", font_of)? {
                 o.font = f;
             }
-            if let Some(p) = choice(job, "size", size_of)? {
+            if let Some(p) = choice(job, "size", render::rich::size_by_name)? {
                 o.px = p;
             }
-            if let Some(a) = choice(job, "align", align_of)? {
+            if let Some(a) = choice(job, "align", Align::by_id)? {
                 o.align = a;
             }
             o.invert = job.flag("invert");
@@ -105,10 +80,12 @@ fn bitmap_for(job: &Job) -> Result<Bitmap, String> {
             // anything is sent, unless the theme makes something of it (a form to fill in by hand,
             // a fortune, a boarding pass). The renderer keeps drawing its frame for the preview;
             // this is what stops the paper.
-            if body.trim().is_empty() && !theme.body_optional() {
+            // Paragraphs or a joined QR code are something to print even with no text.
+            let more = job.qr().is_some() || !job.paragraphs().is_empty();
+            if body.trim().is_empty() && !theme.body_optional() && !more {
                 return Err("nothing to print".into());
             }
-            render::themed(theme, &body, &fields, o)
+            render::ticket::text_job(job, theme, &body, &fields, o)
         }
         JobKind::Code => {
             let mut o = CodeOpts::default();
@@ -125,7 +102,7 @@ fn bitmap_for(job: &Job) -> Result<Bitmap, String> {
                 };
             }
             o.caption = job.get("caption").is_none_or(|_| job.flag("caption"));
-            render::code(job.body.trim(), o)
+            render::ticket::attach_job(job, render::code(job.body.trim(), o)?)
         }
         JobKind::Image => {
             let path = PathBuf::from(job.body.trim());
@@ -140,7 +117,7 @@ fn bitmap_for(job: &Job) -> Result<Bitmap, String> {
             o.flip_h = job.flag("flip");
             o.space_before = space_before_mm(job)?;
             let source = render::load_picture(&path)?;
-            Ok(render::picture(&source, o))
+            render::ticket::attach_job(job, render::picture(&source, o))
         }
         // `run_job` answers a status job before asking for a picture; reaching here would be a bug.
         JobKind::Status => Err("a status job asks about the printer, it prints nothing".into()),
@@ -178,17 +155,21 @@ fn space_after_mm(job: &Job) -> Result<u8, String> {
 }
 
 impl App {
-    /// One line about the printer, for `printer_status`.
+    /// One line about the printer, for `printer_status`: `state` is `waiting`, `detected`,
+    /// `printing` or `error`, and the rest says why or what to do. Values with spaces are quoted.
     pub fn status_line(&self) -> String {
-        let name = match &self.link {
-            Link::Online(n) => n.as_str(),
-            _ => "",
+        let quoted = |s: &str| format!("\"{}\"", s.replace('"', "'"));
+        let view = self.printer_view();
+        let state = match view {
+            PrinterView::Waiting => "waiting",
+            PrinterView::Detected => "detected",
+            PrinterView::Printing(_) => "printing",
+            PrinterView::Trouble(_) => "error",
         };
-        let mut line = format!("OK connected={}", matches!(self.link, Link::Online(_)));
-        if !name.is_empty() {
-            line.push_str(&format!(" name={name}"));
+        let mut line = format!("OK state={state} connected={} busy={}", matches!(self.link, Link::Online(_)), self.printing.is_busy());
+        if let Link::Online(name) = &self.link {
+            line.push_str(&format!(" name={}", quoted(name)));
         }
-        line.push_str(&format!(" busy={}", self.printing.is_busy()));
         if let Some(b) = self.battery {
             line.push_str(&format!(" battery={b}%"));
         }
@@ -198,29 +179,33 @@ impl App {
         if let Some(f) = &self.info.firmware {
             line.push_str(&format!(" firmware={f}"));
         }
-        if let Some(r) = self.rssi {
-            line.push_str(&format!(" signal={r}dBm"));
+        if let Some(state) = self.info.state {
+            line.push_str(&format!(" printer={}", quoted(state.summary())));
         }
-        // The paper reply of `10 FF 40` is not documented: pass it through as the worker stored it
-        // (raw hex, spaces as the separator) so a caller can compare it with and without paper.
-        // Nothing at all until the printer has answered once.
-        if let Some(p) = &self.info.paper {
-            line.push_str(&format!(" paper={p}"));
+        match view {
+            PrinterView::Waiting => {
+                let hint = if usb::SUPPORTED { crate::voice::WAITING_HINT } else { usb::NOT_THERE };
+                line.push_str(&format!(" hint={}", quoted(hint)));
+                // A print that died when the cable was pulled: whoever asked for it should know.
+                if let Some(why) = &self.trouble {
+                    line.push_str(&format!(" last_error={}", quoted(why)));
+                }
+            }
+            PrinterView::Printing(p) => line.push_str(&format!(" progress={:.0}%", p * 100.0)),
+            PrinterView::Trouble(why) => line.push_str(&format!(" reason={}", quoted(&why))),
+            PrinterView::Detected => {}
         }
         line
     }
 
-    /// Run a job from outside. The printer must be connected and idle; a long job needs `force`.
+    /// Run a job from outside. The printer must be there and idle, or the job is
+    /// refused on the spot: nothing is kept for later. A long job needs `force`.
     pub fn run_job(&mut self, job: &Job, force: bool) -> String {
         if job.kind == JobKind::Status {
             return self.status_line();
         }
-        // A status query prints nothing, so it still answers; any other job is refused on a label printer.
-        if self.on_a_label_printer() {
-            return format!("ERR {}", crate::voice::label_unprintable());
-        }
         if !matches!(self.link, Link::Online(_)) {
-            return "ERR the printer is not connected: open Tronic Printer and press Connect".into();
+            return format!("ERR {}", usb::NOT_THERE);
         }
         if self.printing.is_busy() {
             return "ERR the printer is busy with another job, try again in a few seconds".into();
@@ -253,11 +238,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ble::Cmd;
+    use crate::usb::Cmd;
+    use crate::usb::rig::Rig;
+    use std::time::Duration;
 
     fn online() -> (App, tokio::sync::mpsc::UnboundedReceiver<Cmd>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (App { cmd: Some(tx), link: Link::Online("Mini Pocket Printer_BLE".into()), battery: Some(87), ..App::default() }, rx)
+        (App { cmd: Some(tx), link: Link::Online(usb::NAME.into()), battery: Some(87), ..App::default() }, rx)
     }
 
     #[test]
@@ -286,6 +273,26 @@ mod tests {
         assert!(app.run_job(&Job::new("text").param("theme", "hologram").body("x"), false).contains("unknown theme 'hologram'"));
         // An emptied text box now gets the window's answer here too (`App::print`).
         assert_eq!(app.run_job(&Job::new("text").param("theme", "receipt").body("  "), false), "ERR nothing to print");
+    }
+
+    #[test]
+    fn paragraphs_and_a_joined_code_print_with_no_text() {
+        let (mut app, mut rx) = online();
+        let (job, force) = crate::mcp::job_for(
+            "print_text",
+            &serde_json::json!({
+                "paragraphs": [{ "text": "HELLO", "font": "impact", "size": 24, "invert": true }, { "text": "Ana", "font": "script", "size": 40 }],
+                "qr": { "type": "link", "data": "example.com", "position": "below" }
+            }),
+        )
+        .unwrap();
+        let reply = app.run_job(&Job::parse(&job.encode()).unwrap(), force);
+        assert!(reply.starts_with("OK printing"), "{reply}");
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
+        app.printing = crate::app::Printing::Idle;
+        let bad = Job::new("text").param("size", "500").body("x");
+        assert!(app.run_job(&bad, false).contains("unknown size"));
+        assert!(app.run_job(&Job::new("text").param("size", "14").param("font", "ocr").body("x"), false).starts_with("OK"));
     }
 
     #[test]
@@ -435,11 +442,11 @@ mod tests {
     #[test]
     fn jobs_are_refused_when_offline_busy_or_enormous_and_status_always_answers() {
         let mut offline = App::default();
-        assert!(offline.run_job(&Job::new("text").body("x"), false).contains("not connected"));
-        assert_eq!(offline.run_job(&Job::new("status"), false), "OK connected=false busy=false");
+        assert_eq!(offline.run_job(&Job::new("text").body("x"), false), format!("ERR {}", usb::NOT_THERE));
+        assert!(offline.run_job(&Job::new("status"), false).starts_with("OK state=waiting connected=false busy=false hint="));
         let (mut app, _rx) = online();
         let status = app.run_job(&Job::new("status"), false);
-        assert!(status.contains("connected=true") && status.contains("battery=87%") && status.contains("name=Mini Pocket Printer_BLE"), "{status}");
+        assert_eq!(status, "OK state=detected connected=true busy=false name=\"Tronic 5890\" battery=87%");
         let long = Job::new("text").param("size", "xl").body("line\n".repeat(120));
         assert!(app.run_job(&long, false).contains("force=true"));
         app.printing = crate::app::Printing::Sending;
@@ -448,34 +455,124 @@ mod tests {
         assert!(app.run_job(&long, true).starts_with("OK"));
     }
 
-    #[test]
-    fn a_status_query_still_answers_on_a_label_printer() {
-        let (mut app, _rx) = online();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let reply = app.run_job(&Job::new("status"), false);
-        assert!(!reply.starts_with("ERR"), "{reply}");
+    /// The app, its USB worker on a pretend printer, and an assistant talking MCP to them.
+    struct Desk {
+        app: App,
+        rig: Rig,
+    }
+
+    impl Desk {
+        fn new() -> Desk {
+            let rig = Rig::new();
+            rig.printer.borrow_mut().unplugged = true;
+            Desk { app: App { cmd: Some(rig.cmds.clone()), ..App::default() }, rig }
+        }
+
+        /// Let the worker run, then hand the app what it heard, as the window's poll does.
+        fn wait(&mut self, seconds: u64) {
+            self.rig.run(Duration::from_secs(seconds));
+            for event in self.rig.events.try_iter() {
+                self.app.apply(event);
+            }
+        }
+
+        fn plug(&mut self, there: bool) {
+            self.rig.printer.borrow_mut().unplugged = !there;
+            self.wait(5);
+        }
+
+        /// Call a tool, over the same JSON and the same wire format as the real thing.
+        /// The answer, and whether it is an error.
+        fn tool(&mut self, name: &str, args: serde_json::Value) -> (String, bool) {
+            let line = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }).to_string();
+            let app = &mut self.app;
+            let mut call = |job: &Job, force: bool| {
+                let reply = app.run_job(&Job::parse(&job.encode()).unwrap(), force);
+                match reply.strip_prefix("OK") {
+                    Some(info) => Ok(info.trim().to_string()),
+                    None => Err(reply.trim_start_matches("ERR").trim().to_string()),
+                }
+            };
+            let answer: serde_json::Value = serde_json::from_str(&crate::mcp::handle_line(&line, &mut call).unwrap()).unwrap();
+            let result = &answer["result"];
+            (result["content"][0]["text"].as_str().unwrap().to_string(), result["isError"].as_bool().unwrap())
+        }
+
+        fn status(&mut self) -> String {
+            self.tool("printer_status", serde_json::json!({})).0
+        }
+
+        fn bands(&self) -> usize {
+            self.rig.received().iter().filter(|(_, c)| protocol::is_band(c)).count()
+        }
     }
 
     #[test]
-    fn a_job_is_refused_on_a_label_printer() {
-        let (mut app, _rx) = online();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let reply = app.run_job(&Job::new("text").param("theme", "receipt").body("x"), false);
-        assert!(reply.starts_with("ERR"), "{reply}");
-        assert!(reply.contains(crate::voice::label_unprintable()), "{reply}");
-        assert_eq!(app.printing, crate::app::Printing::Idle, "a refused job leaves the lifecycle alone");
-        app.preferred_kind = None;
-        assert!(app.run_job(&Job::new("text").param("theme", "receipt").body("x"), false).starts_with("OK"));
+    fn an_assistant_prints_over_usb_and_follows_it_to_the_end() {
+        let mut desk = Desk::new();
+        desk.plug(true);
+        let status = desk.status();
+        assert!(status.starts_with("state=detected connected=true"), "{status}");
+        for part in ["battery=87%", "model=A2Y", "firmware=V1.06LY", "printer=\"ready\""] {
+            assert!(status.contains(part), "{part}: {status}");
+        }
+        let (answer, failed) = desk.tool("print_text", serde_json::json!({ "text": "hello" }));
+        assert!(!failed && answer.starts_with("printing 1 ×"), "{answer}");
+        assert!(desk.status().starts_with("state=printing"), "it is on its way");
+        let (answer, failed) = desk.tool("print_code", serde_json::json!({ "text": "https://example.com" }));
+        assert!(failed && answer.contains("busy"), "one job at a time: {answer}");
+        desk.wait(2);
+        assert!(desk.bands() > 0, "the printer got its picture lines");
+        assert!(desk.status().starts_with("state=detected"));
     }
 
     #[test]
-    fn the_status_line_passes_the_raw_paper_reply_through_and_stays_quiet_without_one() {
-        let (mut app, _rx) = online();
-        let silent = app.status_line();
-        assert!(!silent.contains("paper="), "no reply yet, nothing to say: {silent}");
-        app.info.paper = Some("aa 01 02".into());
-        let with_paper = app.status_line();
-        assert!(with_paper.ends_with(" paper=aa 01 02"), "the reply is added last, as stored: {with_paper}");
-        assert!(with_paper.starts_with(&silent), "the existing fields and their order do not change: {with_paper}");
+    fn a_print_with_no_printer_is_refused_at_once_and_never_comes_out_later() {
+        let mut desk = Desk::new();
+        desk.wait(3);
+        let status = desk.status();
+        assert!(status.starts_with("state=waiting connected=false"), "{status}");
+        assert!(status.contains("3 seconds") && status.contains("green light"), "it says how to wake it: {status}");
+        for (tool, args) in [("print_text", serde_json::json!({ "text": "hello" })), ("print_code", serde_json::json!({ "text": "hello" }))] {
+            assert_eq!(desk.tool(tool, args), (usb::NOT_THERE.to_string(), true), "{tool}");
+        }
+        desk.plug(true);
+        desk.wait(90);
+        assert!(desk.status().starts_with("state=detected"));
+        assert_eq!(desk.bands(), 0, "the refused prints stay refused");
+    }
+
+    #[test]
+    fn an_assistant_is_told_why_a_print_failed() {
+        let mut desk = Desk::new();
+        desk.plug(true);
+        desk.rig.printer.borrow_mut().state = 0b0000_0100;
+        assert!(!desk.tool("print_text", serde_json::json!({ "text": "hello" })).1, "the paper is only looked at when it starts");
+        desk.wait(2);
+        let status = desk.status();
+        assert!(status.starts_with("state=error connected=true busy=false"), "{status}");
+        assert!(status.contains("reason=\"The printer is out of paper.\""), "{status}");
+        assert_eq!(desk.bands(), 0);
+        // Paper is back: the next print clears the error.
+        desk.rig.printer.borrow_mut().state = 0;
+        assert!(!desk.tool("print_text", serde_json::json!({ "text": "hello" })).1);
+        desk.wait(2);
+        assert!(desk.status().starts_with("state=detected"));
+        // Pulled out half-way: waiting again, and the reason is still there to read.
+        desk.rig.printer.borrow_mut().dies_after_bands = Some(1);
+        assert!(!desk.tool("print_text", serde_json::json!({ "text": "hello" })).1);
+        desk.wait(3);
+        let status = desk.status();
+        assert!(status.starts_with("state=waiting") && status.contains("last_error=\"The printer went away"), "{status}");
+    }
+
+    #[test]
+    fn a_request_whose_caller_gave_up_is_not_printed() {
+        let (mut app, mut rx) = online();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        drop(answer);
+        app.handle_ipc(crate::ipc::IpcMsg::Job { job: Job::new("text").body("late"), force: false, reply }, std::time::Instant::now());
+        assert!(rx.try_recv().is_err(), "nobody is waiting for it any more");
+        assert!(!app.printing.is_busy());
     }
 }

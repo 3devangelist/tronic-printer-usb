@@ -1,4 +1,6 @@
 use super::*;
+use crate::protocol;
+use crate::usb;
 
 #[test]
 fn a_second_dialog_request_is_not_an_error_worth_a_banner() {
@@ -47,10 +49,6 @@ fn the_group_is_centred_and_its_footer_stays_close() {
         assert!(left >= 0.0 && right >= 0.0, "{stage_w}: the frame {group_w} runs off the stage");
         assert!((left + group_w + right - stage_w).abs() < 1e-3, "the pads do not add up at {stage_w}");
     }
-    // A turned label's pair is the frame in that scene; the same rule centres it.
-    let pair_w = label_pair_w(252.0);
-    let (left, right) = stage_pads(527.0, pair_w * label_scene_k(Some(700.0), Some(527.0), pair_w));
-    assert!((left - right).abs() <= 2.0, "the label pair is off centre: {left}, {right}");
     assert_eq!(machine_scale(700.0, 252.0, 1096.0), 1.0, "a wide stage shows the case whole");
     let k = machine_scale(700.0, 252.0, 527.0);
     assert!(k < 1.0 && k >= MACHINE_MIN, "a narrow stage must shrink the case: {k}");
@@ -63,9 +61,9 @@ fn the_group_is_centred_and_its_footer_stays_close() {
 #[test]
 fn the_stage_gives_way_to_the_settings_column() {
     // The row is three fixed columns, a spacer and one soft child, the scene. Its width has to
-    // come from the row and not from its content: the printer's case is 600 pt wide and the
-    // turned label pair wider still, so a content-sized scene made the row overflow and the
-    // settings column was clipped at the right edge (the Scan key). These are the numbers the
+    // come from the row and not from its content: the printer's case is 600 pt wide, so a
+    // content-sized scene made the row overflow and the settings column was clipped at the
+    // right edge. These are the numbers the
     // layout hands out on the smallest window, added up.
     const WINDOW: f32 = 1140.0; // the smallest the app opens at (`main.rs`, `min_size`)
     const FRAME: f32 = 24.0; // the window's own padding, in `view()`
@@ -84,14 +82,6 @@ fn the_stage_gives_way_to_the_settings_column() {
     let stage_shut = inner - (RAIL_W + SETTINGS_PANEL_W + 2.0 * GAP);
     assert!(stage_shut > stage, "the shut rail does not give the stage more room");
     assert!(stage_shut > 0.0, "the rail and the settings column leave the stage nothing: {stage_shut}");
-    // The turned label case and its tag are wider than that: `label_scene_k` is given the real
-    // stage width and shrinks the pair whole, so nothing spills onto the galleries.
-    let tag_w = 252.0; // the label sheet, as `a_label_printer_sits_beside_the_label` measures it
-    let pair_w = label_pair_w(tag_w);
-    let k = label_scene_k(Some(700.0), Some(stage), pair_w);
-    assert!(k < 0.999, "the pair is not shrunk to the stage: k {k}");
-    assert!(pair_w * k <= stage - 2.0 * STAGE_PAD + 1e-3, "the turned case runs off the stage: {}", pair_w * k);
-    assert!(k >= MACHINE_MIN, "the pair sinks below MACHINE_MIN: {k}");
 }
 
 #[test]
@@ -99,8 +89,7 @@ fn the_scene_spacer_sits_after_the_stage() {
     // The room the wider galleries column takes is given back on the stage's right by a child
     // of the row, between the stage and the settings column — not by a margin on the stage: a
     // margin sits outside the row's layout box, so the row kept asking for the stage's whole
-    // width plus its spacer and the settings column was pushed past the right edge (the Scan
-    // key was cut). The test above adds the row up; this one is about the balance it buys.
+    // width plus its spacer and the settings column was pushed past the right edge. The test above adds the row up; this one is about the balance it buys.
     const GAP: f32 = 16.0; // the gap between the row's children, in `view()`
     // Drawer open: the galleries column stands left, the spacer and the settings column right.
     // The spacer brings a gap of its own, so the scene sits half a gap (8 pt) left of the
@@ -123,84 +112,6 @@ fn the_left_column_is_the_rail_or_the_gallery() {
     assert_eq!(left_column_w(true), 340.0);
     assert_eq!(rail_tile_side(), 60.0);
     assert!(TABS_W + 8.0 + FOLD_W <= SIDE_PANEL_W - 2.0 * PAD, "the tabs and the caret do not fit the panel's head");
-}
-
-#[test]
-fn the_signal_gauge_counts_its_bars_from_the_dbm() {
-    // Nothing heard yet: no bar at all, and the gauge shows its scale dimmed.
-    assert_eq!(signal_bars(None), 0);
-    // Every tier, and both sides of each boundary.
-    assert_eq!(signal_bars(Some(-40)), 4, "a strong link is four bars");
-    assert_eq!(signal_bars(Some(-55)), 4, "−55 dBm is still good");
-    assert_eq!(signal_bars(Some(-56)), 3, "just under good is fair");
-    assert_eq!(signal_bars(Some(-70)), 3, "−70 dBm is still fair");
-    assert_eq!(signal_bars(Some(-71)), 2, "just under fair is weak");
-    assert_eq!(signal_bars(Some(-82)), 2, "−82 dBm is still weak");
-    assert_eq!(signal_bars(Some(-83)), 1, "just under weak is one bar");
-    assert_eq!(signal_bars(Some(-100)), 1, "a faint link keeps its bar");
-}
-
-#[test]
-fn a_label_has_a_short_slit() {
-    // The label case takes one label in its slot, so its slot is 160 wide and centred in the
-    // picture where the pocket case's runs nearly the whole top: the band of paper, the bare
-    // stub and the chrome all take their x and width from this, or they spill past the case.
-    assert_eq!(slit_x_w(true), (220.0, 160.0), "the label case's short, centred slot");
-    assert_eq!(slit_x_w(false), (64.0, 472.0), "the pocket case's long slit");
-    assert!(slit_x_w(true).1 < slit_x_w(false).1, "a label's slot is the shorter of the two");
-    // The lip, and so the tag's left edge, does not move: the slot's short end falls on the
-    // same edge of the turned case as the long slot's did.
-    assert!((label_tag_left() - (LABEL_CASE_W - SLIT_FRONT)).abs() < 1e-6, "the tag no longer starts on the lip");
-}
-
-#[test]
-fn a_label_printer_sits_beside_the_label() {
-    // The tag a label printer takes: a landscape sheet 252 pt across and 120 tall.
-    let mut s = App::default();
-    s.preferred_kind = Some(protocol::Kind::Label);
-    s.composed = Ok(protocol::Bitmap::blank_at(112, 240));
-    assert!(s.on_a_label_printer(), "the chosen printer is the label one");
-    assert!(label_stage_is_side_by_side(s.on_a_label_printer()), "a label stands beside its case");
-    let (sheet_w, sheet_h) = (preview_w(&s), s.ticket_height());
-    assert_eq!((sheet_w, sheet_h), (252.0, 120.0), "the tag is the landscape sheet the render makes");
-    // The case is turned a quarter turn: its 600 x 290 box looks 290 across by 600 tall, and the
-    // box is pushed out into that footprint by half the difference on each axis, so the two
-    // middles meet.
-    assert_eq!((LABEL_CASE_W, LABEL_CASE_H), (MACHINE_H, MACHINE_W), "a quarter turn swaps the sides");
-    let (case_x, case_y) = label_case_origin();
-    assert!((case_x + MACHINE_W / 2.0 - LABEL_CASE_W / 2.0).abs() < 1e-6, "the box is not centred across: {case_x}");
-    assert!((case_y + MACHINE_H / 2.0 - LABEL_CASE_H / 2.0).abs() < 1e-6, "the box is not centred down: {case_y}");
-    // The tag leaves the slot's lip on the turned case's right flank and runs on past it, so the
-    // pair is wider than the case alone.
-    let tag_left = label_tag_left();
-    assert!((tag_left - (LABEL_CASE_W - SLIT_FRONT)).abs() < 1e-6, "the tag does not start on the lip: {tag_left}");
-    assert!(tag_left > LABEL_CASE_W / 2.0, "the tag starts on the case's right half: {tag_left}");
-    assert!(label_pair_w(sheet_w) > LABEL_CASE_W, "the tag never leaves the case: {}", label_pair_w(sheet_w));
-    assert!(sheet_h < MACHINE_H, "a tag is shorter than the case");
-    // The pair and the controls under it fit the stage's height: full size on the app's 700 pt
-    // stage, the pair shrunk whole on a short one — the controls themselves never shrink.
-    let pair_w = label_pair_w(sheet_w);
-    assert!((label_scene_k(Some(700.0), Some(1140.0), pair_w) - 1.0).abs() < 1e-6, "a full stage shows the label whole");
-    for drop_h in [700.0, 560.0, 460.0, 400.0] {
-        let k = label_scene_k(Some(drop_h), Some(1140.0), pair_w);
-        assert!((MACHINE_MIN..=1.0).contains(&k), "{drop_h}: k {k} out of range");
-        let used = LABEL_CASE_H * k + LABEL_CONTROLS_GAP + PRINT_H + 8.0;
-        assert!(used <= drop_h + 1e-3, "{drop_h}: pair, gap and controls take {used}");
-    }
-    // A narrow stage shrinks the pair across rather than letting the tag run off its right edge.
-    // With both panels open and the galleries 60 pt wider, the stage is at its tightest on the
-    // smallest window: the label still has to fit, whole, in what is left.
-    let window = 1140.0; // the smallest the app opens at (`main.rs`, `min_size`)
-    // Galleries, gap, stage, gap, spacer, gap, settings: three gaps in the open row.
-    let narrow = window - 2.0 * 24.0 - SIDE_PANEL_W - SETTINGS_PANEL_W - SCENE_SPACER_W - 3.0 * 16.0;
-    let k = label_scene_k(Some(700.0), Some(narrow), pair_w);
-    assert!(k < 0.999, "a narrow stage must shrink the pair: {k}");
-    assert!(pair_w * k <= narrow - 2.0 * STAGE_PAD + 1e-3, "the pair runs off a narrow stage: {}", pair_w * k);
-    assert!(k >= MACHINE_MIN, "the pair shrinks below MACHINE_MIN: {k}");
-    // The pair is narrower than a full stage: it stands there whole, nothing clipped.
-    let w = 1140.0 - 2.0 * STAGE_PAD;
-    assert!(label_pair_w(sheet_w) <= w, "the pair runs off the stage: {}", label_pair_w(sheet_w));
-    // The pair moved to a full-width footer row under the scene, so its width no longer has to fit beside the label.
 }
 
 // ---- TP-207 C1: choosing a font you can actually see -----------------------
@@ -343,28 +254,11 @@ fn an_empty_family_header_is_not_drawn() {
 }
 
 #[test]
-fn the_label_stage_draws_its_controls_once() {
-    // The pair (the connection pill and the Print key) is built once: `label_stage` puts it in
-    // the flow under the turned case (`label_controls`), and `paper` skips the overlay there.
-    // A label stage with its sheet is the case that owns the pair.
-    assert!(label_stage_draws_controls(true, true), "a label stage with a sheet owns the pair");
-    // A pocket stage, with or without paper, keeps the overlay that travels over the stage.
-    assert!(!label_stage_draws_controls(false, true), "a pocket ticket keeps the overlay");
-    assert!(!label_stage_draws_controls(false, false), "an empty pocket stage keeps the overlay");
-    // Before the first sheet a label printer is drawn as the pocket layout (no label stage is
-    // built), so the overlay is still its only pair: dropping it would leave the stage with no
-    // pill and no key.
-    assert!(!label_stage_draws_controls(true, false), "an empty label stage still needs the overlay");
-}
-
-#[test]
 fn a_pocket_ticket_still_stands_above_the_printer() {
     // A pocket ticket is the 384-dot sheet, taller than the band the case has under its slit:
     // it stands out of the slit, above the case, as it always has.
     let mut s = App::default();
     s.composed = Ok(protocol::Bitmap::blank_at(protocol::WIDTH_DOTS, 240));
-    assert!(!s.on_a_label_printer(), "the pocket printer keeps the pocket layout");
-    assert!(!label_stage_is_side_by_side(s.on_a_label_printer()), "a pocket ticket stands above the case");
     assert_eq!(preview_w(&s), render::PREVIEW_WIDTH as f32, "a pocket preview keeps its usual width");
     let ticket_h = s.ticket_height();
     assert!(ticket_h > MACHINE_H - SLIT_FRONT, "a pocket ticket stands above its case: {ticket_h}");
@@ -400,7 +294,7 @@ fn the_comic_bubble_is_sized_to_its_talk_and_never_cuts_it() {
 fn a_narrower_window_gets_a_narrower_card_that_still_holds_its_words() {
     // The 900 pt window leaves about 93 pt of text beside a full ticket: the card folds the
     // line onto more lines instead of running past the stage.
-    let line = "Bluetooth is playing hide and seek.";
+    let line = "Bored paper is playing hide and seek.";
     let talk = Talk::new(line, false, 93.0);
     assert!(talk.w <= 93.0 + 2.0 * GHOST_PAD_X + 1.0, "the card is wider than the room: {}", talk.w);
     assert!(talk.text.contains("seek"), "the end of the line was lost: {:?}", talk.text);
@@ -477,7 +371,7 @@ fn a_stage_too_cramped_for_the_bubble_keeps_the_face() {
 fn every_spot_is_pulled_inside_the_stage_at_every_width() {
     for w in [1096.0, 900.0, 700.0] {
         let (h, t) = (700.0, ticket(w, 700.0));
-        let stack = stack("Bluetooth is playing hide and seek.");
+        let stack = stack("Bored paper is playing hide and seek.");
         let case_right = w / 2.0 + MACHINE_W / 2.0;
         for spot in 0..crate::app::GHOST_SPOTS {
             let (x, y, sw, sh) = match ghost_place(spot, (w, h), stack, t, case_right) {
@@ -519,14 +413,6 @@ fn the_density_choice_holds_its_three_words_whole() {
 }
 
 #[test]
-fn the_label_print_space_has_no_copies() {
-    // One print is one label: a copies count would only lie there.
-    assert!(!print_space_shows_copies(true), "a label printer prints one label at a time");
-    // The pocket printer still prints a series.
-    assert!(print_space_shows_copies(false), "the pocket printer keeps its copies");
-}
-
-#[test]
 fn a_choice_label_is_never_cut_in_its_share_of_a_card() {
     // `.width(None)` fills the card, so every segment gets an equal share of `COL_W`. These
     // sets fit it whole at the kit's 12 pt segment padding. Two do not and the kit offers no
@@ -546,24 +432,6 @@ fn a_choice_label_is_never_cut_in_its_share_of_a_card() {
 }
 
 #[test]
-fn the_window_says_which_device_it_is_talking_to() {
-    // The pocket printer: its name, then what it is, then the signal.
-    let mut s = App { link: Link::Online("Mini Pocket Printer_BLE".into()), ..App::default() };
-    s.rssi = Some(-51);
-    assert!(!label_online(&s), "the pocket printer does print");
-    assert_eq!(device_line(&s).as_deref(), Some("Mini Pocket Printer_BLE · pocket printer · -51 dBm"));
-    // The label printer: the same shape, and it cannot print.
-    let mut s = App { link: Link::Online("ML Printer_BLE".into()), ..App::default() };
-    s.rssi = Some(-51);
-    assert!(label_online(&s), "the label printer does not print");
-    assert_eq!(device_line(&s).as_deref(), Some("ML Printer_BLE · label printer · -51 dBm"));
-    // Offline: there is nobody to name.
-    let s = App::default();
-    assert!(!label_online(&s));
-    assert_eq!(device_line(&s), None);
-}
-
-#[test]
 fn the_label_preview_is_a_wide_landscape_sheet() {
     // A label bitmap is 112 dots across by 240 down for the head, but the tag is read lying
     // down: the preview shows it 240 dots wide, on its liner, 112 tall with a pad above/below.
@@ -578,37 +446,6 @@ fn the_label_preview_is_a_wide_landscape_sheet() {
     pocket.composed = Ok(protocol::Bitmap::blank_at(protocol::WIDTH_DOTS, 240));
     assert_eq!(preview_w(&pocket), render::PREVIEW_WIDTH as f32, "a pocket preview keeps its usual width");
     assert_eq!(pocket.ticket_height(), (240 + render::TEETH) as f32, "and its toothed edge");
-}
-
-#[test]
-fn dragging_the_label_picture_moves_the_crop_window_the_other_way() {
-    let mut c = render::Crop {
-        aspect: 30.0 / 14.0,
-        x: 0.5,
-        y: 0.5,
-    };
-    // tirer +40 px à droite sur 200 px → x = 0.3
-    crop_drag(&mut c, 40.0, 0.0, 200.0, 200.0);
-    assert!((c.x - 0.3).abs() < 1e-6, "x doit reculer quand on tire à droite: {}", c.x);
-    assert!((c.y - 0.5).abs() < 1e-6);
-    // tirer vers le bas → y diminue
-    crop_drag(&mut c, 0.0, 50.0, 200.0, 200.0);
-    assert!((c.y - 0.25).abs() < 1e-6, "y doit diminuer quand on tire vers le bas: {}", c.y);
-    // clamps à 0 et 1
-    crop_drag(&mut c, 10_000.0, -10_000.0, 200.0, 200.0);
-    assert!((c.x - 0.0).abs() < 1e-6, "x clamp à 0: {}", c.x);
-    assert!((c.y - 1.0).abs() < 1e-6, "y clamp à 1: {}", c.y);
-    // ignore w/h <= 0
-    let before = c;
-    crop_drag(&mut c, 10.0, 10.0, 0.0, 100.0);
-    crop_drag(&mut c, 10.0, 10.0, 100.0, -1.0);
-    assert_eq!(c, before);
-}
-
-#[test]
-fn printer_meta_shows_short_kind_and_signal() {
-    assert_eq!(printer_meta(protocol::Kind::Label, Some(-51)), "label · -51 dBm");
-    assert_eq!(printer_meta(protocol::Kind::Pocket, None), "pocket");
 }
 
 #[test]
@@ -815,15 +652,9 @@ fn the_printer_case_only_shows_once_a_printer_is_connected() {
     assert!(offline_paper.contains_key("paper"), "the offline stage lost its paper");
     assert!(!offline_paper.contains_key("printer-case"), "an offline ticket still draws a printer case");
 
-    // Connecting hides it too.
-    let (connecting, _) = scene_at(1140.0, |s: &mut App| {
-        s.link = Link::Connecting;
-    });
-    assert!(!connecting.contains_key("printer-case"), "the connecting stage draws a printer case");
-
     // From Online onward the case is back.
     let (online, _) = scene_at(1140.0, |s: &mut App| {
-        s.link = Link::Online("Mini Pocket Printer_BLE".into());
+        s.link = Link::Online(usb::NAME.into());
     });
     assert!(online.contains_key("printer-case"), "the online stage lost its printer case");
 }
@@ -883,7 +714,7 @@ fn isolated_hit_targets_are_at_least_36_points() {
     // DESIGN.md's rule: an isolated control's invisible overlay is HIT×HIT even when the
     // glyph it covers is smaller. The visual keeps its old size — only the press box grows.
     let text = picked_scene(scene_text);
-    for key in ["fold-open", "printer-fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
+    for key in ["fold-open", "right-caret-theme", "right-caret-print", "right-caret-app"] {
         let r = rect_of(&text, key);
         assert!(r[2] >= HIT && r[3] >= HIT, "{key} hit box is {:?}, expected ≥{HIT}×{HIT}", r);
     }
@@ -892,9 +723,6 @@ fn isolated_hit_targets_are_at_least_36_points() {
     assert!(star[2] >= HIT && star[3] >= HIT, "the gallery star's hit box is {:?}", star);
     let shut = rect_of(&gallery, "fold-shut");
     assert!(shut[2] >= HIT && shut[3] >= HIT, "fold-shut's hit box is {:?}", shut);
-    let printers = picked_scene(|s: &mut App| { s.printers_open = true; });
-    let printers_shut = rect_of(&printers, "printer-fold-shut");
-    assert!(printers_shut[2] >= HIT && printers_shut[3] >= HIT, "printer-fold-shut's hit box is {:?}", printers_shut);
 }
 
 #[test]
@@ -1099,15 +927,6 @@ fn a_heavy_pick_does_not_grow_the_card() {
         empty_panel[1] + empty_panel[3],
         heavy_panel[1] + heavy_panel[3]
     );
-}
-
-#[test]
-fn the_connected_lamp_is_blue() {
-    let linked = Link::Online("Mini Pocket Printer_BLE".into());
-    assert_eq!(lamp_color(&linked, false), style::linked(), "connected and idle is blue");
-    assert_eq!(lamp_color(&linked, true), amber(), "connected and printing is amber");
-    assert_eq!(lamp_color(&Link::Connecting, false), amber(), "connecting is amber");
-    assert_eq!(lamp_color(&Link::Offline, false), red(), "offline is red");
 }
 
 // ---- TP-153: autonomous FUNCTIONAL tests over real headless pointer input --------
@@ -1850,34 +1669,6 @@ fn clicking_right_caret_moves_the_one_open_section_then_closes_it() {
     assert!(!has_key(&rt, "gallery-limit"), "App's body stayed open");
 }
 
-#[test]
-fn offline_pill_opens_the_printers_panel_and_its_caret_shuts_it() {
-    let mut rt = picked_scene(scene_text);
-    assert!(matches!(rt.state.link, Link::Offline), "the pill is only a shortcut when offline");
-    assert!(has_key(&rt, "status-pill"), "the offline pill is missing from the stage footer");
-    assert!(has_key(&rt, "printer-fold-open"), "the printers panel starts folded");
-    assert!(!has_key(&rt, "printer-fold-shut"), "the shut caret is already up");
-    assert!(!has_text(&rt, "PRINTERS"), "the printers panel is already open");
-    let at = center_of(&rt, "status-pill");
-    let picked = rt.element_at(at.0, at.1).expect("nothing pickable at the offline pill's centre");
-    assert!(picked.path().contains("status-pill"), "the press did not land inside the status pill: {}", picked.path());
-    click_at(&mut rt, at);
-
-    assert!(rt.state.printers_open, "the offline pill did not open the printers panel");
-    assert!(has_key(&rt, "printer-fold-shut"), "the caret now closes the panel");
-    assert!(!has_key(&rt, "printer-fold-open"), "the open caret is gone");
-    assert!(has_text(&rt, "PRINTERS"), "the panel caption is not laid out");
-    assert!(has_text(&rt, "No printer connected"), "the panel's status row is not laid out");
-    settle(&mut rt);
-    assert_pickable(&rt, "printer-fold-shut");
-    let at = center_of(&rt, "printer-fold-shut");
-    click_at(&mut rt, at);
-
-    assert!(!rt.state.printers_open, "the caret did not shut the printers panel");
-    assert!(has_key(&rt, "printer-fold-open"), "the open caret is back");
-    assert!(!has_text(&rt, "PRINTERS"), "the panel is still laid out after folding");
-}
-
 /// The picked gallery cell sits on the accent panel with the accent's own ink; the press still
 /// reaches the app's setter. All read from real element properties, not the source.
 #[test]
@@ -1948,7 +1739,7 @@ fn gallery_limit_accents_the_picked_cell_and_still_clicks() {
 fn review_banner_reason_uses_ink_and_a_real_error_stays_red() {
     // The startup banner (REVIEW_STATUS) and the `send()` refusal written after a click in
     // --review must both be treated as the notice, not as a fault.
-    const SEND_REFUSAL: &str = "Review mode: printing and Bluetooth are disabled.";
+    const SEND_REFUSAL: &str = "Review mode: printing and USB are disabled.";
     fn review(s: &mut App) {
         s.drawer_open = false;
         s.error = Some(crate::app::REVIEW_STATUS.into());
@@ -1959,7 +1750,7 @@ fn review_banner_reason_uses_ink_and_a_real_error_stays_red() {
     }
     fn fault(s: &mut App) {
         s.drawer_open = false;
-        s.error = Some("Printer not found. Switch it on, close the phone app".into());
+        s.error = Some("The printer does not answer. Unplug the cable".into());
     }
     let ink_of = |rt: &rune::Runtime<App>, text: &str| {
         rt.elements().into_iter()
@@ -1984,7 +1775,7 @@ fn review_banner_reason_uses_ink_and_a_real_error_stays_red() {
 
     let fault_rt = picked_scene(fault);
     assert_eq!(ink_of(&fault_rt, "The printer ghosted us."), fault_red, "a real error's headline stays red");
-    assert_eq!(ink_of(&fault_rt, "Printer not found. Switch it on, close the phone app"), fault_red.alpha(0.85),
+    assert_eq!(ink_of(&fault_rt, "The printer does not answer. Unplug the cable"), fault_red.alpha(0.85),
         "a real error's reason keeps its faded red");
     let brightness = |c: Color| c.r + c.g + c.b;
     assert!(brightness(review_reason) > brightness(fault_red.alpha(0.85)), "the review line is the brighter one");
@@ -2165,4 +1956,96 @@ fn the_frame_pills_stay_inside_the_settings_card() {
                 "{width}: {key} {:?} leaves the [{inner_l:.1}, {inner_r:.1}] card", r);
         }
     }
+}
+
+// ---- The printer indicator ------------------------------------------------------------------
+
+#[test]
+fn the_lamp_says_waiting_detected_or_printing() {
+    let there = Link::Online(usb::NAME.into());
+    assert_eq!(lamp_color(&there, false), style::linked(), "detected and idle is blue");
+    assert_eq!(lamp_color(&there, true), amber(), "printing is amber");
+    assert_eq!(lamp_color(&Link::Offline, false), dim(), "waiting is grey");
+}
+
+#[test]
+fn the_device_line_says_what_the_printer_said() {
+    let mut s = App::default();
+    assert_eq!(device_line(&s), None, "nobody to name");
+    s.link = Link::Online(usb::NAME.into());
+    s.info = usb::DeviceInfo { model: Some("A2Y".into()), firmware: Some("V1.06LY".into()), battery: Some(87), state: protocol::PrinterState::parse(&[0]) };
+    assert_eq!(device_line(&s).as_deref(), Some("Tronic 5890 · A2Y · V1.06LY · ready"));
+}
+
+#[test]
+fn the_indicator_is_in_the_top_bar_whatever_is_open_and_fits_there() {
+    fn closed(s: &mut App) {
+        s.drawer_open = false;
+        s.right_open = None;
+    }
+    fn open(s: &mut App) {
+        s.drawer_open = true;
+        s.right_open = Some(RightSection::Print);
+    }
+    for (what, setup) in [("closed", closed as fn(&mut App)), ("open", open as fn(&mut App))] {
+        for width in SCENE_WIDTHS {
+            let (named, _) = scene_at(width, setup);
+            let bar = *named.get("top-bar").unwrap_or_else(|| panic!("{what} @{width}: no top bar"));
+            let pill = *named.get("status-pill").unwrap_or_else(|| panic!("{what} @{width}: no indicator"));
+            assert!((pill[2] - PILL_W).abs() <= 1.0, "{what} @{width}: the indicator is squeezed: {pill:?}");
+            assert!(pill[0] >= bar[0] - 1.0 && pill[0] + pill[2] <= bar[0] + bar[2] + 1.0, "{what} @{width}: {pill:?} leaves the bar {bar:?}");
+        }
+    }
+}
+
+/// The colour the indicator stands on.
+fn pill_fill(rt: &rune::Runtime<App>) -> Color {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status-pill")).expect("no indicator").fill
+}
+
+#[test]
+fn the_indicator_turns_blue_when_the_printer_shows_up_and_grey_again_when_it_leaves() {
+    let mut rt = picked_scene(|s: &mut App| { s.drawer_open = false; });
+    assert!(has_text(&rt, "Waiting for the printer"), "it says it is waiting");
+    assert!(has_text(&rt, voice::WAITING_HINT), "and how to wake the printer, whole");
+    assert_ne!(pill_fill(&rt), style::linked());
+    assert!(!has_key(&rt, "status-battery"));
+
+    rt.state.apply(usb::Event::Connected(usb::NAME.into()));
+    rt.state.apply(usb::Event::Info(usb::DeviceInfo { battery: Some(87), ..Default::default() }));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_text(&rt, voice::DETECTED));
+    assert!(has_text(&rt, "87%"), "the battery is there to read");
+    assert_eq!(pill_fill(&rt), style::linked(), "a solid blue");
+    assert!(!has_text(&rt, voice::WAITING_HINT), "the hint has done its job");
+
+    rt.state.printing = crate::app::Printing::Running { progress: 0.42 };
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_text(&rt, "Printing 42%"));
+
+    rt.state.apply(usb::Event::Error("The printer is out of paper.".into()));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_text(&rt, voice::TROUBLE));
+    assert!(has_text(&rt, "The printer is out of paper."), "with the reason");
+
+    rt.state.apply(usb::Event::Disconnected);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_text(&rt, "Waiting for the printer"), "nobody pressed anything");
+}
+
+#[test]
+fn the_print_key_does_nothing_without_a_printer() {
+    let mut rt = picked_scene(|s: &mut App| {
+        s.drawer_open = false;
+        s.text = rune::TextEdit::new("hello");
+        s.refresh();
+    });
+    assert!(!rt.state.can_print());
+    let at = center_of(&rt, "print");
+    click_at(&mut rt, at);
+    assert!(rt.state.press_at.is_none() && rt.state.printing == crate::app::Printing::Idle, "the greyed key takes no press");
 }

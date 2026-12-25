@@ -72,11 +72,10 @@ fn ghost_face(mood: voice::Mood, gaze: (f32, f32)) -> El {
     };
     let eyes = match mood {
         voice::Mood::Asleep => row().gap(18.0).child(dot(12.0, 2.0)).child(dot(12.0, 2.0)),
-        voice::Mood::Curious => row().gap(14.0).child(eye(13.0)).child(eye(9.0)),
         voice::Mood::Happy => row().gap(20.0).child(eye(12.0)).child(eye(12.0)),
     };
     // The mouth is the receipt's barcode: bars of different widths, hung along a curve so the
-    // row reads as a smile (happy), a small "o" (curious) or a flat line (asleep).
+    // row reads as a smile (happy) or a flat line (asleep).
     let bar_row = |widths: &[f32], drops: &[f32], h: f32| {
         widths.iter().zip(drops).fold(row().gap(1.5).h(h + 6.0), |r, (w, dy)| r.child(el().w(*w).h(h).fill(ink).offset(0.0, *dy)))
     };
@@ -86,7 +85,6 @@ fn ghost_face(mood: voice::Mood, gaze: (f32, f32)) -> El {
             &[0.0, 0.5, 1.5, 2.5, 3.5, 4.0, 4.0, 3.5, 2.5, 1.5, 0.5, 0.0],
             7.0,
         ),
-        voice::Mood::Curious => bar_row(&[2.0, 3.0, 1.5, 2.5, 2.0], &[0.0, 0.0, 0.0, 0.0, 0.0], 4.0),
         voice::Mood::Asleep => bar_row(&[2.0, 3.0, 1.5, 2.5, 2.0, 3.0, 1.5, 2.0], &[2.0; 8], 2.0),
     };
     // The torn top edge: uneven teeth (turned squares), half hidden behind the strip.
@@ -173,14 +171,12 @@ fn bubble_line(s: &App) -> (String, bool) {
     }
 }
 
-/// A press on a bubble: with an error up it puts the error away (`App` has no clearing method, its
-/// fields are public), so TK has said the short reason and the banner goes with it. Without one it
+/// A press on a bubble: with an error up it puts the error away, banner included. Without one it
 /// asks for another line and another spot, as before.
 fn bubble_press(s: &mut App) {
     if s.error.is_some() {
-        s.error = None;
         s.error_at = None;
-        s.touch();
+        s.dismiss_error();
     } else {
         s.ghost_poke();
     }
@@ -554,7 +550,7 @@ mod tests {
         let mut app = App::default();
         // No error: the ghost's own line, typed out as it always was.
         assert_eq!(bubble_line(&app), app.ghost_line_shown(), "no error: the usual line, cursor and all");
-        let reason = "The printer is not connected: press Connect.";
+        let reason = crate::usb::NOT_THERE;
         app.error = Some(reason.into());
         let (line, typing) = bubble_line(&app);
         assert_eq!(line, voice::error_talk(reason), "the bubble says the reason, not a joke");
@@ -575,7 +571,7 @@ mod tests {
         let narrow = Talk::new("Boo!", false, 93.0);
         assert_eq!(granted_w(Some(&narrow)), (narrow.w - 2.0 * GHOST_PAD_X - 1.0).max(GHOST_TEXT_MIN_W));
         assert_eq!(granted_w(None), GHOST_TEXT_W, "no card: the usual width");
-        for reason in ["Printer not found.", "The printer is not connected: press Connect.", "the printer stopped accepting data (no credits)"] {
+        for reason in ["Another program is using the printer.", crate::usb::NOT_THERE, "The printer stopped taking data."] {
             let card = error_card(reason, Some(&narrow));
             assert!(!card.text.contains('…'), "the reason is shown whole: {reason} -> {}", card.text);
             assert_eq!(card.text, voice::error_talk(reason), "{reason}");
@@ -583,7 +579,7 @@ mod tests {
         }
         // A card with room keeps the width it was given, so the column does not jump.
         let roomy = Talk::new("Psst. Try Surprise me.", false, GHOST_TEXT_W);
-        let card = error_card("Printer not found.", Some(&roomy));
+        let card = error_card("Another program is using the printer.", Some(&roomy));
         assert!(card.w <= roomy.w.max(GHOST_TEXT_W), "the error card stays in the column's width");
     }
 

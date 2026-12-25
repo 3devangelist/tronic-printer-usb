@@ -1,6 +1,6 @@
 # Your own themes
 
-A theme is one `.json` file in `%APPDATA%\TronicPrinter\themes\` (the **Open folder** button under
+A theme is one `.json` file in `%APPDATA%\TronicPrinterUSB\themes\` (the **Open folder** button under
 **My themes** in the app opens it). Drop a file in to add a theme, delete it to remove it, edit it
 to change it: the app notices within a couple of seconds (or press **Reload**). A file with a
 mistake is skipped and the problem is shown under **My themes**; the other themes keep working.

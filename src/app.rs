@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use rune::{Image, ImageCache, KeyEvent, TextEdit};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::ble::{Cmd, DeviceInfo, Event, PrinterInfo};
 use crate::egg::Konami;
 use crate::gallery::{self, Gallery};
 use crate::ipc::IpcMsg;
@@ -18,7 +17,12 @@ use crate::render::{self, Align, CodeOpts, FontChoice, FrameId, PictureOpts, Sou
 use crate::settings;
 use crate::term::{self, Term};
 use crate::update::Update;
+use crate::usb::{self, Cmd, DeviceInfo, Event};
 use crate::voice;
+
+/// The app's name, on the window, in the tray and wherever it introduces itself. Not the original
+/// app's: both can be installed, and open, on the same PC.
+pub const APP_NAME: &str = "Tronic Printer USB";
 
 /// How far (in points) a press on a gallery thumbnail must travel to count as a drag, not a click.
 pub const DRAG_MIN: f32 = 6.0;
@@ -90,17 +94,6 @@ impl Mode {
     }
 }
 
-/// The three spaces of the drawer. One selector at its top shows one at a time: the printer list,
-/// the mode's galleries, or the print settings. Nothing from one space is drawn in another, so a
-/// theme can never be found under a printer's name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DrawerSpace {
-    Printer,
-    #[default]
-    Themes,
-    Print,
-}
-
 /// Which section of the right drawer is open, if any. One at a time: opening another closes it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RightSection {
@@ -111,9 +104,21 @@ pub enum RightSection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
+    /// Waiting: no printer on the cable. The worker keeps looking by itself.
     Offline,
-    Connecting,
+    /// Detected, by the name to show.
     Online(String),
+}
+
+/// What there is to say about the printer right now: the indicator on screen, the window title and
+/// `printer_status` all read this one answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrinterView {
+    Waiting,
+    Detected,
+    Printing(f32),
+    /// The printer is there, but the last print did not work out: the reason.
+    Trouble(String),
 }
 
 /// Where a print is in its life: one value instead of `busy` + `progress` + `done_at`.
@@ -151,7 +156,7 @@ impl Printing {
 
 pub struct App {
     // Infrastructure.
-    /// `--review`: the UI runs with no Bluetooth, IPC or update worker, and every `Cmd` is refused.
+    /// `--review`: the UI runs with no USB, IPC or update worker, and every `Cmd` is refused.
     pub review_mode: bool,
     pub cmd: Option<UnboundedSender<Cmd>>,
     pub events: Option<Receiver<Event>>,
@@ -165,8 +170,6 @@ pub struct App {
     pub logo: Option<Image>,
     /// The printer's shell, an SVG drawn once at startup.
     pub printer_art: Option<Image>,
-    /// The label printer's shell, an SVG drawn once at startup.
-    pub printer_art_label: Option<Image>,
     /// The title last given to the window, so it is only set when it changes.
     pub title_shown: String,
     // Effects and fun.
@@ -224,27 +227,9 @@ pub struct App {
     pub battery: Option<u8>,
     /// Model, firmware, battery and paper status as last reported by the printer.
     pub info: DeviceInfo,
-    /// Signal strength of the connected printer, in dBm.
-    pub rssi: Option<i16>,
-    /// Printers seen during the last discovery, strongest first. Nothing draws it yet.
-    pub discovered: Vec<PrinterInfo>,
-    /// A scan for printers is running.
-    pub scanning: bool,
-    /// The printer the user picked, by the name discovery gave it. `None` means nothing is chosen
-    /// yet: the app then never connects, and waits for a pick in the drawer's Printer space.
-    pub preferred: Option<String>,
-    /// The kind of the picked printer, so a print can be refused before it is built.
-    pub preferred_kind: Option<protocol::Kind>,
-    /// Connect by itself on startup and try again whenever the link drops. With no remembered
-    /// target the worker picks the first printer of its scan; once one has come up its name is
-    /// remembered and the retries go back to that same head.
-    pub auto_connect: bool,
-    /// The user pressed Disconnect: stay off until they press Connect.
-    pub user_disconnected: bool,
-    pub last_attempt: Option<Instant>,
-    /// The last Connect came from the ticker, not from the user. "Not found" is normal when a
-    /// printer is off: such an attempt stays Offline quietly, without the ghost's error bubble.
-    pub auto_attempt: bool,
+    /// Why the last print failed, until another one starts, the printer is plugged in again, or the
+    /// message is dismissed.
+    pub trouble: Option<String>,
     pub status: String,
     pub error: Option<String>,
     /// The life of the current (or last) print.
@@ -254,14 +239,10 @@ pub struct App {
     /// The drawer on the left (theme or picture gallery, the mode's extras, density and copies).
     /// Closed by default: the window is the printer and its ticket.
     pub drawer_open: bool,
-    /// The printers panel folded under the scene (footer), closed by default.
-    pub printers_open: bool,
     /// The image settings "More" fold, closed by default.
     pub image_more_open: bool,
     /// Which section of the right drawer is open, if any (one at a time).
-    pub right_open: Option<RightSection>,    /// Which of the drawer's three spaces it shows while open. The selector at the drawer's top
-    /// changes it; the content below follows this and never the mode alone.
-    pub drawer_space: DrawerSpace,
+    pub right_open: Option<RightSection>,
     pub density: usize,
     pub copies: usize,
     /// Blank paper below the ticket, in millimetres (0 to [`render::MAX_SPACE_MM`]): fed out after
@@ -305,8 +286,6 @@ pub struct App {
     pub closing_line: bool,
     /// The port box of the MCP section.
     pub mcp_port: TextEdit,
-    /// QA/dev: print one label automatically once connected (armed by `--print-label`).
-    pub print_label_once: bool,
     /// Small pictures of every theme, for the Text tab's gallery.
     pub theme_thumbs: std::collections::HashMap<Theme, Image>,
     /// Small pictures of the vendored pictograms, for the Text tab's settings card. Keyed by the
@@ -330,9 +309,6 @@ pub struct App {
     pub source: Option<Source>,
     /// The scaled picture for (picture id, rotation, flip, crop), kept between slider moves.
     pub prepared: Option<(u64, u8, bool, Option<render::Crop>, render::Prepared)>,
-    /// The scaled label for (picture id, rotation, flip, crop x×100, crop y×100), kept while the
-    /// crop window is dragged: only the tone is redone on each move.
-    pub label_prepared: Option<(u64, u8, bool, u16, u16, render::Prepared)>,
     pub pic_opts: PictureOpts,
     pub code_text: TextEdit,
     pub code_opts: CodeOpts,
@@ -375,7 +351,6 @@ impl Default for App {
             update: None,
             logo: None,
             printer_art: None,
-            printer_art_label: None,
             title_shown: String::new(),
             fx_on: false,
             palette: crate::style::PaletteId::default(),
@@ -405,24 +380,14 @@ impl Default for App {
             link: Link::Offline,
             battery: None,
             info: DeviceInfo::default(),
-            rssi: None,
-            discovered: Vec::new(),
-            scanning: false,
-            preferred: None,
-            preferred_kind: None,
-            auto_connect: true,
-            user_disconnected: false,
-            last_attempt: None,
-            auto_attempt: false,
-            status: "Not connected".into(),
+            trouble: None,
+            status: voice::offline().into(),
             error: None,
             printing: Printing::Idle,
             mode: Mode::Text,
             drawer_open: false,
-            printers_open: false,
             image_more_open: false,
             right_open: Some(RightSection::Theme),
-            drawer_space: DrawerSpace::default(),
             density: 1,
             copies: 1,
             space_after: 0,
@@ -441,7 +406,6 @@ impl Default for App {
             form_shuffle: 0,
             closing_line: true,
             mcp_port: TextEdit::new(&crate::mcp_setup::http_port().to_string()),
-            print_label_once: false,
             theme_thumbs: Default::default(),
             icon_thumbs: Default::default(),
             theme_bad: Default::default(),
@@ -454,7 +418,6 @@ impl Default for App {
             preset_file: None,
             source: None,
             prepared: None,
-            label_prepared: None,
             pic_opts: PictureOpts::default(),
             code_text: TextEdit::new(""),
             code_opts: CodeOpts::default(),
@@ -568,12 +531,6 @@ impl App {
         self.touch();
     }
 
-    /// Open or close the printers panel folded under the scene, and ask for the redraw.
-    pub fn toggle_printers(&mut self) {
-        self.printers_open = !self.printers_open;
-        self.touch();
-    }
-
     /// Open or close the image settings "More" fold, and ask for the redraw.
     pub fn toggle_image_more(&mut self) {
         self.image_more_open = !self.image_more_open;
@@ -593,32 +550,38 @@ impl App {
 
     /// The window title doubles as a status line, so the taskbar says what the printer is doing.
     pub fn window_title(&self) -> String {
-        let state = if self.printing.is_busy() {
-            format!("Printing {:.0}%", self.printing.progress() * 100.0)
-        } else {
-            match &self.link {
-                Link::Offline => return "Tronic Printer".into(),
-                Link::Connecting => "Connecting…".into(),
-                Link::Online(_) => match self.battery {
-                    Some(b) => format!("Connected · {b}%"),
-                    None => "Connected".into(),
-                },
-            }
+        let state = match self.printer_view() {
+            PrinterView::Waiting => voice::offline().to_string(),
+            PrinterView::Printing(p) => format!("Printing {:.0}%", p * 100.0),
+            PrinterView::Trouble(_) => voice::TROUBLE.to_string(),
+            PrinterView::Detected => match self.battery {
+                Some(b) => format!("{} · {b}%", voice::DETECTED),
+                None => voice::DETECTED.to_string(),
+            },
         };
-        format!("Tronic Printer · {state}")
+        format!("{APP_NAME} · {state}")
+    }
+
+    /// How the printer is doing (see [`PrinterView`]).
+    pub fn printer_view(&self) -> PrinterView {
+        match (&self.link, &self.trouble) {
+            (Link::Offline, _) => PrinterView::Waiting,
+            (Link::Online(_), _) if self.printing.is_busy() => PrinterView::Printing(self.printing.progress()),
+            (Link::Online(_), Some(why)) => PrinterView::Trouble(why.clone()),
+            (Link::Online(_), None) => PrinterView::Detected,
+        }
+    }
+
+    /// The user has read the message: drop it, on the banner and on the indicator.
+    pub fn dismiss_error(&mut self) {
+        self.error = None;
+        self.trouble = None;
+        self.touch();
     }
 
     pub fn compose(&self) -> Result<Bitmap, String> {
         match self.mode {
             Mode::Text => {
-                if self.on_a_label_printer() {
-                    // A label theme is the label printer's own ticket: draw it. The pocket themes
-                    // do not fit that head, so they get a blank label instead.
-                    return match self.theme.target() {
-                        render::Target::Label => render::themed(self.theme, &self.text.display().0, &self.theme_fields(), self.text_opts),
-                        render::Target::Pocket => Ok(Bitmap::blank_at(render::LABEL_WIDTH, render::LABEL_HEIGHT)),
-                    };
-                }
                 let body = self.text.display().0;
                 if self.theme == Theme::Plain && body.trim().is_empty() {
                     // Plain has no frame, so an empty box would leave the stage with only the
@@ -633,15 +596,8 @@ impl App {
             // (and the ghost round it) instead of an empty hole. `can_print` and `print` refuse
             // it, so it is a place to start, never an empty job.
             Mode::Image => match &self.source {
-                Some(src) => {
-                    if self.on_a_label_printer() {
-                        Ok(render::label_picture(src, self.pic_opts))
-                    } else {
-                        // A pocket picture is a ticket too: the same free pictogram placements
-                        // belong on it (the label head has no room for them).
-                        Ok(self.with_icon(render::picture(src, self.pic_opts)))
-                    }
-                }
+                // A picture is a ticket too: the same free pictogram placements belong on it.
+                Some(src) => Ok(self.with_icon(render::picture(src, self.pic_opts))),
                 None => Ok(self.blank_sheet()),
             },
             Mode::Codes => {
@@ -667,9 +623,9 @@ impl App {
     /// may cover printed ink — that is the point of a free placement — so no row is added and the
     /// ticket keeps its height. A box that would fall off a short ticket is clamped onto it, never
     /// silently dropped: a one-line Plain body is shorter than `ICON_DEFAULT_Y + ICON_DOTS`.
-    /// Labels, Codes, Terminal and the empty tabs' blank sheets take no pictogram.
+    /// Codes, Terminal and the empty tabs' blank sheets take no pictogram.
     fn with_icon(&self, ticket: Bitmap) -> Bitmap {
-        if !matches!(self.mode, Mode::Text | Mode::Image) || self.on_a_label_printer() || self.shows_blank_sheet() {
+        if !matches!(self.mode, Mode::Text | Mode::Image) || self.shows_blank_sheet() {
             return ticket;
         }
         // No paper to draw onto. Otherwise a placement is clamped in, not skipped.
@@ -1019,25 +975,6 @@ impl App {
     /// or flip redoes it, so brightness and contrast follow a slider without stutter.
     fn compose_image(&mut self) -> Result<Bitmap, String> {
         let Some(src) = &self.source else { return Err("Choose a picture.".into()) };
-        if self.on_a_label_printer() {
-            let (gamma, bias) = match self.density_level() {
-                protocol::Density::Light => (0.70, 16.0),
-                protocol::Density::Medium => (0.82, 8.0),
-                protocol::Density::Dark => (0.95, 0.0),
-            };
-            // The 112×240 render is cheap, but dragging the crop window changes the position on
-            // every frame: keep the scale+gray step and only redo the tone while the window moves.
-            let (id, rotate, flip) = (src.id, self.pic_opts.rotate, self.pic_opts.flip_h);
-            let (cx, cy) = self.pic_opts.crop.map_or((0.5, 0.5), |c| (c.x, c.y));
-            let key = (id, rotate, flip, (cx * 100.0).round() as u16, (cy * 100.0).round() as u16);
-            let fresh = matches!(&self.label_prepared, Some((i, r, f, x, y, _)) if (*i, *r, *f, *x, *y) == key);
-            if !fresh {
-                let prepared = render::label_prepare(src, rotate, flip, self.pic_opts.crop);
-                self.label_prepared = Some((key.0, key.1, key.2, key.3, key.4, prepared));
-            }
-            let Some((_, _, _, _, _, prepared)) = &self.label_prepared else { return Err("Choose a picture.".into()) };
-            return Ok(render::label_tone(prepared, self.pic_opts, gamma, bias));
-        }
         let (id, rotate, flip, crop) = (src.id, self.pic_opts.rotate, self.pic_opts.flip_h, self.pic_opts.crop);
         let fresh = matches!(&self.prepared, Some((i, r, f, c, _)) if (*i, *r, *f, *c) == (id, rotate, flip, crop));
         if !fresh {
@@ -1063,12 +1000,7 @@ impl App {
             self.theme_edits.entry(f.key).or_insert_with(|| TextEdit::new(""));
         }
         let mut shown_form: Option<Bitmap> = None;
-        // A label printer takes none of the pocket themes (384 dots wide), so `compose` hands it a
-        // blank 112×240 label instead. Drawing the theme here would put the pocket ticket on the
-        // stage and the label branch of `compose` would never be reached: leave `shown_form` empty
-        // and `self.composed` falls back to `compose`. The label themes are the exception: they
-        // are drawn at the label's own width, so they go through here like any other ticket.
-        if self.mode == Mode::Text && (!self.on_a_label_printer() || self.theme.target() == render::Target::Label) {
+        if self.mode == Mode::Text {
             let mut fields = self.theme_fields();
             if let (true, Some(key)) = (self.theme.is_form(), self.editing) {
                 fields.insert("_editing".into(), key.to_string());
@@ -1095,22 +1027,18 @@ impl App {
             _ => self.compose(),
         };
         // Blank paper below every real ticket (`space_after`), never below the blank sheet an
-        // empty tab shows: there is no job there to leave paper after. Never on a label printer
-        // either: a label job is cut at 240 dots, so blank rows below it would be cut or lose the
-        // tag. The preview reads this bitmap and `print` sends the same one, so the rows seen at
-        // the bottom are the rows the printer feeds out.
-        if !self.shows_blank_sheet() && !self.on_a_label_printer() {
+        // empty tab shows: there is no job there to leave paper after. The preview reads this
+        // bitmap and `print` sends the same one, so the rows seen at the bottom are the rows the
+        // printer feeds out.
+        if !self.shows_blank_sheet() {
             let drawn = std::mem::replace(&mut self.composed, Err(String::new()));
             self.composed = drawn.map(|b| with_space_after(b, self.space_after));
         }
         // The blank sheets come from `compose`, not from a theme, so nothing marked their inside
-        // as writable. Plain is all body; an empty Codes sheet is all code text. Not on a label
-        // printer: its 112-dot label has no room for a 384-dot write box, and `compose` sends the
-        // text nowhere there anyway.
+        // as writable. Plain is all body; an empty Codes sheet is all code text.
         let blank_plain = self.mode == Mode::Text
             && self.theme == Theme::Plain
-            && self.text.display().0.trim().is_empty()
-            && !self.on_a_label_printer();
+            && self.text.display().0.trim().is_empty();
         let blank_code = self.mode == Mode::Codes && self.code_text.display().0.trim().is_empty();
         if blank_plain || blank_code {
             if let Ok(sheet) = &self.composed {
@@ -1246,45 +1174,16 @@ impl App {
     /// job to print, so no blank paper is left after it either.
     fn shows_blank_sheet(&self) -> bool {
         match self.mode {
-            // On a label printer the Text tab shows the blank label `compose` makes, unless the
-            // theme is one of the label printer's own: that one is a real job.
-            Mode::Text => (self.on_a_label_printer() && self.theme.target() != render::Target::Label)
-                || (self.theme == Theme::Plain && self.text.display().0.trim().is_empty()),
+            Mode::Text => self.theme == Theme::Plain && self.text.display().0.trim().is_empty(),
             Mode::Image => self.source.is_none(),
             Mode::Codes => self.code_text.display().0.trim().is_empty(),
             Mode::Terminal => self.term.text().trim().is_empty(),
         }
     }
 
-    /// The kind of the head that decides what can be printed. The pick is authoritative: `prefer`
-    /// sets it, and `Event::Connected` reconciles it with the head that actually came up. Only
-    /// without a pick does the live link's name decide — auto-connect has no pick, and a name we
-    /// cannot classify leaves the answer to the pick.
-    fn active_kind(&self) -> Option<protocol::Kind> {
-        self.preferred_kind.or_else(|| match &self.link {
-            Link::Online(name) => protocol::kind_of(name),
-            _ => None,
-        })
-    }
-
-    /// True when the active head takes 112-dot labels, not 384-dot tickets. Every guard goes
-    /// through here, so there is one answer to "is the printer we would print to a Label?".
-    pub(crate) fn on_a_label_printer(&self) -> bool {
-        self.active_kind() == Some(protocol::Kind::Label)
-    }
-
     pub fn can_print(&self) -> bool {
         if self.printing.is_busy() || !matches!(self.link, Link::Online(_)) || self.composed.is_err() {
             return false;
-        }
-        if self.on_a_label_printer() {
-            // A label printer takes the two jobs it has paper for: a picture, and one of its own
-            // label themes typed on the Text tab. A pocket theme is still refused.
-            return match self.mode {
-                Mode::Image => self.source.is_some(),
-                Mode::Text => self.theme.target() == render::Target::Label,
-                Mode::Codes | Mode::Terminal => false,
-            };
         }
         let empty_unprintable = match self.mode {
             Mode::Text => self.text.display().0.trim().is_empty() && !self.theme.body_optional(),
@@ -1298,116 +1197,25 @@ impl App {
     pub fn send(&mut self, cmd: Cmd) -> bool {
         if self.review_mode {
             // No worker exists in `--review`, but refuse even a hand-built Cmd here: every path
-            // to the radio (jobs, scans, connects, queries) goes through this one gate.
-            self.error = Some("Review mode: printing and Bluetooth are disabled.".into());
+            // to the printer (jobs, queries) goes through this one gate.
+            self.error = Some("Review mode: printing and USB are disabled.".into());
             self.status = REVIEW_STATUS.into();
             return false;
         }
         match &self.cmd {
             Some(tx) if tx.send(cmd).is_ok() => true,
             _ => {
-                self.error = Some("The Bluetooth worker is not running.".into());
+                self.error = Some("The USB worker is not running.".into());
                 false
             }
         }
     }
 
-    /// Send one Connect. Every path to the radio goes through `send`, so `--review` still refuses
-    /// it; `None` asks the worker to take the first printer of its scan.
-    fn send_connect(&mut self, wanted: Option<String>) {
-        self.error = None;
-        self.user_disconnected = false;
-        self.last_attempt = Some(Instant::now());
-        self.status = voice::connecting(self.next_seed()).into();
-        // Only show "Connecting…" when the command actually reached a worker. A refused send
-        // (notably in `--review`, where there is no worker) would otherwise leave the pill stuck.
-        if self.send(Cmd::Connect(wanted)) {
-            self.link = Link::Connecting;
-        } else {
-            self.link = Link::Offline;
-        }
-    }
-
-    /// The user pressed Connect. With no remembered target there is nothing to reconnect to: the
-    /// ticker does that first scan on its own, so say what to do instead and send nothing.
-    pub fn connect(&mut self) {
-        self.auto_attempt = false;
-        let Some(preferred) = self.preferred.clone() else {
-            self.link = Link::Offline;
-            self.status = "Choose a printer".into();
-            self.touch();
-            return;
-        };
-        self.send_connect(Some(preferred));
-    }
-
-    pub fn disconnect(&mut self) {
-        self.user_disconnected = true;
-        self.send(Cmd::Disconnect);
-    }
-
-    /// Ask the printer again for its battery and status.
+    /// Ask the printer again for its battery and status. The worker does it every minute by itself,
+    /// so nothing on screen needs it yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn refresh_info(&mut self) {
         self.send(Cmd::Refresh);
-    }
-
-    /// Scan for printers without touching the current link.
-    pub fn scan_printers(&mut self) {
-        self.status = "Looking for printers…".into();
-        // The scan flag is ours, but only a worker can clear it (on Discovered/Error). If the send
-        // is refused there is no worker to do that, so don't leave "Scanning…" up forever.
-        self.scanning = self.send(Cmd::Scan);
-        self.touch();
-    }
-
-    /// Remember the printers found by the last discovery. Nothing reads this yet.
-    pub fn set_discovered(&mut self, list: Vec<PrinterInfo>) {
-        self.discovered = list;
-    }
-
-    /// The user picked a printer: remember it and connect to it. The kind travels with the name,
-    /// so a picked Label printer is refused at print time instead of being sent to.
-    pub fn prefer(&mut self, id: &str, kind: protocol::Kind) {
-        self.preferred = Some(id.into());
-        self.preferred_kind = Some(kind);
-        match kind {
-            protocol::Kind::Label => self.pick_label_theme(),
-            // Going back to a pocket printer: its head is 384 dots wide and would draw a 112-dot
-            // label theme as a sliver in the left corner. Back to a plain ticket.
-            protocol::Kind::Pocket => self.drop_label_theme(),
-        }
-        self.connect();
-    }
-
-    /// The label printer's paper is a 14 × 30 mm tag: a pocket theme has nothing to draw on it, so
-    /// `compose` would leave a blank label under the user's eyes. Reach for a label theme, but
-    /// never take away one the user already chose.
-    fn pick_label_theme(&mut self) {
-        if self.theme.target() == render::Target::Label {
-            return;
-        }
-        self.set_theme(Theme::LabelAddress);
-        self.touch();
-    }
-
-    /// The other way round: on a 384-dot pocket head a label theme is a sliver. Leave it for
-    /// Plain, which keeps whatever the user typed, but never take away a pocket theme already
-    /// chosen (this runs on every connect to a pocket printer).
-    fn drop_label_theme(&mut self) {
-        if self.theme.target() != render::Target::Label {
-            return;
-        }
-        self.set_theme(Theme::Plain);
-        self.touch();
-    }
-
-    /// The first thing the app does without a chosen printer: open the drawer on the Printer
-    /// space and look for devices. With auto-connect on (the default) the first scan then goes
-    /// and the worker picks the printer it finds.
-    pub fn startup_chooser(&mut self) {
-        self.drawer_open = true;
-        self.drawer_space = DrawerSpace::Printer;
-        self.scan_printers();
     }
 
     /// The only path from an App setter to `settings.txt`. In review mode the click still changes
@@ -1439,35 +1247,6 @@ impl App {
         self.space_after = mm.min(render::MAX_SPACE_MM);
         self.persist(|s| s.space_after = self.space_after);
         self.touch();
-    }
-
-    /// Called every frame: start the first connection and try again after a drop or a miss.
-    /// Returns when to look again. Without a remembered target the worker picks the first printer
-    /// of its scan; once one has come up, `preferred` holds its name and every retry goes back to
-    /// that same head, until the user picks another one with `prefer`.
-    pub fn tick_connection(&mut self, now: Instant) -> Option<std::time::Duration> {
-        const RETRY: std::time::Duration = std::time::Duration::from_secs(12);
-        if !self.auto_connect
-            || self.user_disconnected
-            || self.link != Link::Offline
-            || self.cmd.is_none()
-        {
-            // Nothing to do: auto-connect off, the user pressed Disconnect, or a link is already
-            // up (connecting, online, or printing rides on an online link).
-            return None;
-        }
-        match self.last_attempt {
-            Some(t) if now.duration_since(t) < RETRY => Some(RETRY - now.duration_since(t)),
-            _ => {
-                self.auto_attempt = true;
-                // No target yet: the worker takes the first printer it finds, Label included.
-                // Otherwise retry the head that came up — never silently switch device.
-                let wanted = self.preferred.clone();
-                self.send_connect(wanted);
-                // The scan takes a while; look again once it has had time to end.
-                Some(RETRY)
-            }
-        }
     }
 
     pub fn density_level(&self) -> Density {
@@ -1507,7 +1286,7 @@ impl App {
             return false;
         }
         if !matches!(self.link, Link::Online(_)) {
-            self.error = Some("The printer is not connected: press Connect.".into());
+            self.error = Some(usb::NOT_THERE.into());
             return false;
         }
         true
@@ -1522,10 +1301,6 @@ impl App {
             return;
         }
         self.error = None;
-        if self.on_a_label_printer() && self.mode != Mode::Image && !(self.mode == Mode::Text && self.theme.target() == render::Target::Label) {
-            self.error = Some(voice::label_pictures_only().into());
-            return;
-        }
         self.press_at = Some(self.clock);
         let bitmap = match &self.composed {
             Ok(b) => b.clone(),
@@ -1537,13 +1312,11 @@ impl App {
         // An emptied text box is refused here, not by the renderer: the preview keeps showing the
         // theme's frame with a blank body. A silly form prints blank (it is meant to be filled in
         // by hand), and so does a theme that makes something of an empty box (a fortune, a boarding
-        // pass): `body_optional` covers both. A label theme draws its own fields and ignores the
-        // body, so its empty text box is no reason to refuse it. Plain has no frame, so it is
+        // pass): `body_optional` covers both. Plain has no frame, so it is
         // already refused above.
         if self.mode == Mode::Text
             && self.text.display().0.trim().is_empty()
             && !self.theme.body_optional()
-            && !(self.on_a_label_printer() && self.theme.target() == render::Target::Label)
         {
             self.error = Some("nothing to print".into());
             return;
@@ -1563,7 +1336,7 @@ impl App {
             return;
         }
         // One guard for every entry point: the button, Ctrl+P and a theme dropped on the stage all
-        // end up here, so none of them can queue a job while offline, connecting or already busy.
+        // end up here, so none of them can queue a job while offline or already busy.
         if !self.printer_ready() {
             return;
         }
@@ -1584,16 +1357,6 @@ impl App {
     /// blank edges are trimmed: `trimmed` takes exactly those trailing blank rows away, so a
     /// ticket padded before the trim would print without its space.
     pub(crate) fn send_bitmap(&mut self, bitmap: &Bitmap, copies: usize, feed: u8, space_after: u8) -> bool {
-        if self.on_a_label_printer() {
-            let job = protocol::label_job(bitmap, self.density_level());
-            self.printing = Printing::Sending;
-            self.status = "Printing…".into();
-            let sent = self.send(Cmd::Print(job));
-            if !sent {
-                self.printing = Printing::Idle;
-            }
-            return sent;
-        }
         // A finished ticket sheds its blank edges; live batches must join up, so they stay whole.
         let spaced;
         let bitmap = if feed > 0 {
@@ -1610,11 +1373,8 @@ impl App {
     }
 
     fn send_job(&mut self, job: Vec<Vec<u8>>) -> bool {
-        // Defense in depth: no caller may put a job on a label printer, whatever the path.
-        if self.on_a_label_printer() {
-            return false;
-        }
         self.printing = Printing::Sending;
+        self.trouble = None;
         self.status = "Printing…".into();
         let sent = self.send(Cmd::Print(job));
         if !sent {
@@ -1625,16 +1385,6 @@ impl App {
 
     /// Print the terminal lines that have not been printed yet.
     pub fn flush_terminal(&mut self, feed: u8) {
-        // A label printer speaks a protocol this app does not know: refuse before the lines are
-        // rendered and sent to the head that cannot take them, and cut the debt they were about to
-        // clear — `term.due` stays true while lines are pending, so the tick would refuse in place
-        // of printing forever.
-        if self.on_a_label_printer() {
-            self.term.mark_printed();
-            self.term.owes_feed = false;
-            self.error = Some(voice::label_unprintable().into());
-            return;
-        }
         let text = self.term.pending_text();
         // A batch with feed 0 is one of several live batches: without its margin the
         // batches join up; a one-shot or the closing batch keeps its small margin.
@@ -1655,6 +1405,9 @@ impl App {
     /// Something arrived on the named pipe.
     pub fn handle_ipc(&mut self, msg: IpcMsg, now: Instant) {
         match msg {
+            // Whoever asked has given up waiting and was told so: printing it now would be a
+            // surprise.
+            IpcMsg::Once { ref reply, .. } | IpcMsg::Job { ref reply, .. } if reply.is_closed() => {}
             IpcMsg::Once { text, force, reply } => {
                 let _ = reply.send(self.print_once(&text, force));
             }
@@ -1675,15 +1428,10 @@ impl App {
     /// One-shot printing for `cmd | tronic-print`. The answer goes back to the command line.
     fn print_once(&mut self, text: &str, force: bool) -> String {
         if !matches!(self.link, Link::Online(_)) {
-            return "ERR the printer is not connected: press Connect in Tronic Printer".into();
+            return format!("ERR {}", usb::NOT_THERE);
         }
         if self.printing.is_busy() {
             return "ERR the printer is busy".into();
-        }
-        // A label printer speaks a protocol this app does not know: refuse before the text is even
-        // rendered into a raster the head cannot take.
-        if self.on_a_label_printer() {
-            return format!("ERR {}", voice::label_unprintable());
         }
         let bitmap = match render::text(&crate::ansi::clean(text), self.terminal_opts()) {
             Ok(b) => b,
@@ -1699,12 +1447,6 @@ impl App {
     /// Called every frame: print live terminal output once it is due. Returns when to look again.
     pub fn tick_terminal(&mut self, now: Instant) -> Option<std::time::Duration> {
         if !matches!(self.link, Link::Online(_)) {
-            return None;
-        }
-        // A label printer never takes a job, not even the feed that closes a live batch: cut the
-        // debt and stop the tick, so nothing is sent and no loop is re-armed.
-        if self.on_a_label_printer() {
-            self.term.owes_feed = false;
             return None;
         }
         let soon = Some(term::IDLE / 3);
@@ -1778,39 +1520,12 @@ impl App {
 
     pub fn apply(&mut self, event: Event) {
         match event {
-            Event::Status(s) => self.status = s,
-            Event::Discovered(list) => {
-                self.scanning = false;
-                self.set_discovered(list);
-                self.touch();
-            }
-            Event::Connected(name, rssi) => {
-                let kind = protocol::kind_of(&name);
-                self.status = match rssi {
-                    Some(r) => format!("Connected to {name} ({r} dBm)"),
-                    None => format!("Connected to {name}"),
-                };
-                self.rssi = rssi;
-                // The head that came up is the target to retry if it drops, even when the worker
-                // picked it for us. An explicit `prefer` later overwrites it.
-                self.preferred = Some(name.clone());
-                self.auto_attempt = false;
+            Event::Connected(name) => {
+                self.status = voice::DETECTED.into();
                 self.link = Link::Online(name);
-                // The head that came up is the truth: reconcile the pick with it, so a stale Label
-                // cannot make a connected Pocket refuse pocket jobs (or the other way round).
-                if let Some(kind) = kind {
-                    self.preferred_kind = Some(kind);
-                }
-                // Arriving on a label printer with a pocket theme would show a blank tag: take one
-                // of its own, unless the user already picked one (or the pick said Label already).
-                if kind == Some(protocol::Kind::Label) {
-                    self.pick_label_theme();
-                } else if kind == Some(protocol::Kind::Pocket) {
-                    // And back on the pocket head a label theme would print 112 dots on 384.
-                    self.drop_label_theme();
-                }
-                // A fresh link starts clean: a print that died with the old link must not latch
-                // the machine. `Done` stays, the effects still read its stamp.
+                // It starts clean: a print that died when the printer left must not latch the
+                // machine. `Done` stays, the effects still read its stamp.
+                self.trouble = None;
                 if matches!(self.printing, Printing::Failed { .. }) {
                     self.printing = Printing::Idle;
                 }
@@ -1819,16 +1534,12 @@ impl App {
                 self.link = Link::Offline;
                 self.battery = None;
                 self.info = DeviceInfo::default();
-                self.rssi = None;
                 // A job in flight dies with the link; a finished one keeps its effects.
                 if self.printing.is_busy() {
                     self.printing = Printing::Failed { at: self.clock };
                 }
                 self.status = voice::offline().into();
-                // Start the retry clock now, so a lost link is picked up again soon.
-                self.last_attempt = Some(Instant::now());
             }
-            Event::Battery(b) => self.battery = Some(b),
             Event::Info(info) => {
                 if info.battery.is_some() {
                     self.battery = info.battery;
@@ -1841,30 +1552,21 @@ impl App {
             }
             Event::PrintDone => {
                 self.printing = Printing::Done { at: self.clock };
+                self.trouble = None;
                 self.status = voice::done(self.next_seed()).into();
             }
             Event::Error(e) => {
-                self.scanning = false;
-                // Only a print that was running ends here: an error while idle belongs to the link
-                // (a scan that found nothing) and must not leave the Print button locked.
+                // Only a print that was running ends here: an error while idle must not leave the
+                // Print button locked.
                 if self.printing.is_busy() {
                     self.printing = Printing::Failed { at: self.clock };
                 }
-                if self.link == Link::Connecting {
-                    self.link = Link::Offline;
-                    self.last_attempt = Some(Instant::now());
+                self.error_at = Some(self.clock);
+                if matches!(self.link, Link::Online(_)) {
+                    self.status = voice::TROUBLE.into();
                 }
-                // Nobody answered an automatic scan (printer off, out of range): that is not a
-                // failure worth a bubble, just stay Offline and look again after the retry pause.
-                // Everything else — Bluetooth down, a refused pick, a failed print — stays visible.
-                let quiet_miss = self.auto_attempt && e.to_lowercase().contains("not found");
-                self.auto_attempt = false;
-                if quiet_miss {
-                    self.status = voice::offline().into();
-                } else {
-                    self.error_at = Some(self.clock);
-                    self.error = Some(e);
-                }
+                self.trouble = Some(e.clone());
+                self.error = Some(e);
             }
         }
     }
@@ -2193,11 +1895,6 @@ impl App {
 
     /// Print the next waiting picture when the printer is free.
     fn drain_gallery_queue(&mut self) {
-        // A label printer speaks a protocol this app does not know: never drain the gallery queue
-        // onto one, picked or remembered by name. The pictures keep waiting for a Pocket.
-        if self.on_a_label_printer() {
-            return;
-        }
         if !matches!(self.link, Link::Online(_)) || self.printing.is_busy() {
             return;
         }
@@ -2337,7 +2034,6 @@ impl App {
     pub fn ghost_mood(&self) -> voice::Mood {
         match self.link {
             Link::Online(_) => voice::Mood::Happy,
-            Link::Connecting => voice::Mood::Curious,
             Link::Offline => voice::Mood::Asleep,
         }
     }

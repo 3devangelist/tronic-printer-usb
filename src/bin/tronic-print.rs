@@ -1,4 +1,4 @@
-//! `tronic-print`: send text to the running Tronic Printer app.
+//! `tronic-print`: send text to the running Tronic Printer USB app.
 //!
 //! ```text
 //! dir | tronic-print                       print what arrives on stdin, once
@@ -35,7 +35,7 @@ OPTIONS
 THEMES
 {themes}
 
-The Tronic Printer app must be open and connected to the printer.";
+The Tronic Printer USB app must be open, and the printer plugged in and switched on.";
 
 fn help() -> String {
     let themes: Vec<String> = jobspec::THEMES

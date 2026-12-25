@@ -10,6 +10,7 @@
 //! * `TRONIC1 live`, followed by lines of text until the client closes the pipe.
 
 use std::sync::mpsc::{Sender, channel, Receiver};
+use std::time::Duration;
 
 use rune::Waker;
 
@@ -19,6 +20,11 @@ use tokio::sync::oneshot;
 
 /// Larger payloads are refused: that is a mistake, not a ticket.
 const MAX_BYTES: usize = 4_000_000;
+
+/// How long a caller waits for the window to answer. It answers at once unless it is stuck, and
+/// nobody should hang on that.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(30);
+pub const NO_ANSWER: &str = "the app did not answer, nothing was printed: look at its window and try again";
 
 pub enum IpcMsg {
     Once { text: String, force: bool, reply: oneshot::Sender<String> },
@@ -124,13 +130,23 @@ fn bind_socket(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListen
     }
     if path.exists() {
         if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            return Err(Error::new(ErrorKind::AddrInUse, "another Tronic Printer is already running"));
+            return Err(Error::new(ErrorKind::AddrInUse, "another Tronic Printer USB is already running"));
         }
         std::fs::remove_file(path)?;
     }
     let listener = tokio::net::UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+/// The app's answer, or an error once `wait` is over. The receiver is dropped with it, which is how
+/// the app knows not to print the job after all.
+async fn answer(reply: oneshot::Receiver<String>, wait: Duration) -> String {
+    match tokio::time::timeout(wait, reply).await {
+        Ok(Ok(line)) => line,
+        Ok(Err(_)) => "ERR the app closed".into(),
+        Err(_) => format!("ERR {NO_ANSWER}"),
+    }
 }
 
 /// One client, on any kind of stream.
@@ -150,7 +166,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, tx: Sender<IpcMsg>, 
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     let _ = tx.send(IpcMsg::Once { text, force, reply: rtx });
                     waker();
-                    rrx.await.unwrap_or_else(|_| "ERR the app closed".into())
+                    answer(rrx, ANSWER_WAIT).await
                 }
                 Err(e) => format!("ERR {e}"),
             };
@@ -165,7 +181,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(pipe: S, tx: Sender<IpcMsg>, 
                         let (rtx, rrx) = oneshot::channel();
                         let _ = tx.send(IpcMsg::Job { job, force, reply: rtx });
                         waker();
-                        rrx.await.unwrap_or_else(|_| "ERR the app closed".into())
+                        answer(rrx, ANSWER_WAIT).await
                     }
                     Err(e) => format!("ERR {e}"),
                 },
@@ -235,6 +251,15 @@ hello").await.unwrap();
             assert_eq!(answer, "OK 2 cm
 ");
             task.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_window_that_never_answers_does_not_hang_the_caller() {
+        block_on(async {
+            let (reply, rx) = oneshot::channel::<String>();
+            assert_eq!(answer(rx, Duration::from_millis(20)).await, format!("ERR {NO_ANSWER}"));
+            assert!(reply.is_closed(), "and the app is told to let go");
         });
     }
 

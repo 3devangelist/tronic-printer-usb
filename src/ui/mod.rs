@@ -11,10 +11,9 @@ use rune::tok::{motion, type_};
 use rune::{Color, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, ScrollBar, SegmentedControl, Switch, TextInput, glyphs};
 
-use crate::app::{App, Link, Mode, RightSection};
+use crate::app::{App, Link, Mode, PrinterView, RightSection};
 use crate::fx;
 use crate::jobs::clamp_copies;
-use crate::protocol;
 use crate::render::{self, Align, CodeKind, Dither, EcLevel, Family, FontChoice, FrameId, Theme};
 use crate::style::{self, amber, coral, dim, ink, mint, on_accent, panel, pink, red};
 use crate::update::{self, Update};
@@ -34,7 +33,7 @@ const RAIL_W: f32 = 72.0;
 /// a little of the rail's fill showing either side of them.
 const RAIL_PAD: f32 = 6.0;
 /// Width of the printer/settings column on the right, in points. 280, not 300: its controls wrap
-/// (the density and the copies on one line, the Scan key beside its caption), so the extra 20 pt
+/// (the density and the copies on one line), so the extra 20 pt
 /// bought it nothing, and at 300 the row asked for more than the smallest window holds — the Scan
 /// key was cut off at the right edge. Every point given back here goes to the stage.
 const SETTINGS_PANEL_W: f32 = 320.0;
@@ -454,16 +453,9 @@ fn theme_tile(s: &App, theme: Theme, scope: &str) -> El {
 /// gallery, shown again in the left panel after the horizontal strip above the stage was turned
 /// down.
 fn theme_gallery(s: &App) -> El {
-    let label_target = s.on_a_label_printer();
-    let target = if label_target { render::Target::Label } else { render::Target::Pocket };
+    // The paper roll is all this app prints on.
+    let target = render::Target::Pocket;
     let available = render::themes_for(target);
-    if available.is_empty() && label_target {
-        return col()
-            .w_full()
-            .gap(8.0)
-            .child(caption("Themes"))
-            .child(text("No label themes yet. Use Image for now.".to_string()).font(type_::LABEL).color(dim()).wrap());
-    }
     let mut grid = col().w_full().gap(12.0);
     let favorites: Vec<Theme> = s.favorite_themes().into_iter().filter(|t| t.target() == target).collect();
     // A starred ticket lives in Favorites only: drawing it again under its family gave the same
@@ -489,8 +481,7 @@ fn theme_gallery(s: &App) -> El {
             .filter(|t| t.family() == Some(family))
             .filter(|t| !favorite_ids.contains(t.id()))
             .collect();
-        // A family with nothing left for this printer keeps no header: a label printer was being
-        // shown every empty pocket group, and the roll printer a "Labels" one. The check runs on
+        // A family with nothing left for this printer keeps no header. The check runs on
         // the filtered list, so favouriting a whole group no longer leaves an empty caption.
         if !family_is_shown(&themes, family, target) {
             continue;
@@ -1121,12 +1112,8 @@ const LOOKS: [(&str, Dither); 4] = [("Photo", Dither::FloydSteinberg), ("Meme", 
 
 /// The Image settings, on the strip under the paper. The look, the two tones sliders, the white
 /// space before the picture, and the four ways to turn it.
-///
-/// A label printer has no paper to space before the picture, and its 14:30 window is always
-/// applied by the render: those two controls would only lie there, so they stay off its strip.
 fn image_settings(s: &App) -> El {
     let o = s.pic_opts;
-    let on_label = s.on_a_label_printer();
     let look_ix = LOOKS.iter().position(|(_, d)| *d == o.dither).unwrap_or(0);
     let crop_on = o.crop.is_some();
     let (cx, cy) = o.crop.map(|c| (c.x, c.y)).unwrap_or((0.5, 0.5));
@@ -1158,28 +1145,26 @@ fn image_settings(s: &App) -> El {
         }));
     // Everything else goes behind a single "More" fold row.
     let mut fold_body = col().w_full().gap(ROW_GAP);
-    if !on_label {
-        fold_body = fold_body.child(strip_item(
-            "Space",
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(Button::new("−").on_press(|s: &mut App| {
-                    s.pic_opts.space_before = s.pic_opts.space_before.saturating_sub(1);
-                    s.touch();
-                }).build(kit()))
-                .child(text(format!("{} mm", o.space_before)).font(type_::LABEL).color(ink()).w(50.0).truncate())
-                .child(Button::new("+").on_press(|s: &mut App| {
-                    s.pic_opts.space_before = (s.pic_opts.space_before + 1).min(render::MAX_SPACE_MM);
-                    s.touch();
-                }).build(kit()))
-                .child(choice_fit(&["0", "5", "10", "20"], [0u8, 5, 10, 20].iter().position(|v| *v == o.space_before), |s, i| {
-                    s.pic_opts.space_before = [0u8, 5, 10, 20][i];
-                    s.touch();
-                })),
-            true,
-        ));
-    }
+    fold_body = fold_body.child(strip_item(
+        "Space",
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(Button::new("−").on_press(|s: &mut App| {
+                s.pic_opts.space_before = s.pic_opts.space_before.saturating_sub(1);
+                s.touch();
+            }).build(kit()))
+            .child(text(format!("{} mm", o.space_before)).font(type_::LABEL).color(ink()).w(50.0).truncate())
+            .child(Button::new("+").on_press(|s: &mut App| {
+                s.pic_opts.space_before = (s.pic_opts.space_before + 1).min(render::MAX_SPACE_MM);
+                s.touch();
+            }).build(kit()))
+            .child(choice_fit(&["0", "5", "10", "20"], [0u8, 5, 10, 20].iter().position(|v| *v == o.space_before), |s, i| {
+                s.pic_opts.space_before = [0u8, 5, 10, 20][i];
+                s.touch();
+            })),
+        true,
+    ));
     fold_body = fold_body.child(row()
         .w_full()
         .gap(8.0)
@@ -1198,16 +1183,14 @@ fn image_settings(s: &App) -> El {
             s.touch();
         }).build(kit())),
     );
-    if !on_label {
-        fold_body = fold_body.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
-            if s.pic_opts.crop.is_some() {
-                s.pic_opts.crop = None;
-            } else {
-                s.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
-            }
-            s.touch();
-        }));
-    }
+    fold_body = fold_body.child(strip_switch("Label 30×14", crop_on, |s: &mut App| {
+        if s.pic_opts.crop.is_some() {
+            s.pic_opts.crop = None;
+        } else {
+            s.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
+        }
+        s.touch();
+    }));
     if crop_on {
         fold_body = fold_body.child(slider_inline("crop_x", "Crop X", cx * 2.0 - 1.0, |s, v| {
             let prev = s.pic_opts.crop.unwrap_or_else(|| render::Crop::centered(30.0 / 14.0));
@@ -1227,13 +1210,6 @@ fn image_settings(s: &App) -> El {
             });
             s.touch();
         }));
-    }
-    if s.on_a_label_printer() && s.mode == Mode::Image {
-        fold_body = fold_body.child(strip_item(
-            "Place",
-            text("Drag the picture on the paper to place it").font(type_::LABEL).color(dim()).wrap(),
-            false,
-        ));
     }
     out = out.child(fold_panel("More", s.image_more_open, "image-more", App::toggle_image_more, fold_body));
     out
@@ -1361,7 +1337,7 @@ fn mcp_section(s: &App) -> El {
                     .child(text("Port".to_string()).font(type_::LABEL).color(dim()))
                     .child(
                         TextInput::new(&s.mcp_port)
-                            .placeholder("7391")
+                            .placeholder("7392")
                             .width(None)
                             .on_key(print_key)
                             .on_edit(|s: &mut App| &mut s.mcp_port)
@@ -1407,7 +1383,7 @@ fn terminal_info(s: &App) -> El {
                 .child(usage("dir | tronic-print"))
                 .child(usage("tronic-print -- git log --oneline -5"))
                 .child(usage("tronic-print --live -- cargo build"))
-                .child(text("Keep the app open and connected.".to_string()).font(type_::LABEL).color(dim())),
+                .child(text("Keep the app open and the printer on.".to_string()).font(type_::LABEL).color(dim())),
         ))
         .child(mcp_section(s))
         .child(row_label(
@@ -1434,28 +1410,22 @@ fn ticket_family(s: &App) -> Option<Family> {
     if s.mode == Mode::Text { s.theme.family() } else { None }
 }
 
-/// The connection pill: the battery gauge, its percentage and the four signal bars.
-const PILL_W: f32 = 158.0;
-const PILL_H: f32 = 28.0;
+/// The printer indicator of the top bar (`status_pill`).
+const PILL_W: f32 = 300.0;
+const PILL_H: f32 = 40.0;
 
-/// The gap between the pill and the key inside that row.
+/// The gap between the pieces of the footer row.
 const CONTROLS_GAP: f32 = 10.0;
 
 /// The Print key. On the case its disabled face is a light grey with dark lettering (the palette's
 /// dim is made for dark panels and vanishes on the white shell); beside the case, on the stage's
 /// dark floor, it keeps the faint light face.
 fn hero_button(s: &App, label: String, on_case: bool) -> El {
-    // A label printer takes a picture, and one of its own label themes typed on the Text tab:
-    // the key stays dark for the pocket themes and for the other tabs.
-    let label_blocked = label_online(s)
-        && !((s.mode == Mode::Image && s.source.is_some()) || (s.mode == Mode::Text && s.theme.target() == render::Target::Label));
-    let enabled = s.can_print() && !label_blocked;
-    // The tooltip explains the greyed key: offline it names the reason (the fix lives at the top
-    // right), otherwise it is the key's own name.
+    let enabled = s.can_print();
+    // The tooltip explains the greyed key: with no printer it names the reason and the
+    // fix, otherwise it is the key's own name.
     let help = if !matches!(s.link, Link::Online(_)) {
         voice::no_printer().to_string()
-    } else if label_blocked {
-        voice::label_pictures_only().to_string()
     } else {
         format!("Print  ·  {}", App::print_shortcut_label())
     };
@@ -1550,19 +1520,12 @@ fn print_key(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
     s.key_shortcut(e)
 }
 
-/// True when the Print space offers a copies count. One print is one label, so the count would
-/// only lie on a label printer; the pocket printer still prints a series.
-fn print_space_shows_copies(label: bool) -> bool {
-    !label
-}
-
 /// Darkness, the number of copies and the blank paper below the ticket: the whole Print space of
 /// the drawer. The density fits its three words whole instead of a fixed share of the drawer that
 /// cut "Medium" to "Medi…".
 ///
 /// The density and the copies share a line only while they fit in the card: together they ask for
-/// more than a card gives, so the row wraps rather than pushing the "+" out of the panel. On a
-/// label printer there are no copies to count, and the line holds the density alone.
+/// more than a card gives, so the row wraps rather than pushing the "+" out of the panel.
 fn print_options(s: &App) -> El {
     let k = kit();
     let density = SegmentedControl::new(&["Light", "Medium", "Dark"], Some(s.density)).fit().on_pick(|s: &mut App, i, _| {
@@ -1581,17 +1544,13 @@ fn print_options(s: &App) -> El {
             s.copies = clamp_copies(s.copies + 1);
             s.touch();
         }).build(k));
-    let mut line = row().w_full().gap(ROW_GAP).center_y().flex_wrap().child(density);
-    if print_space_shows_copies(s.on_a_label_printer()) {
-        line = line.child(copies);
-    }
-    let mut body = col().w_full().gap(ROW_GAP).child(caption("Print")).child(line);
-    // A label is cut at its edge, so there is no paper to leave below it: the row is the pocket
-    // printer's alone.
-    if !s.on_a_label_printer() {
-        body = body.child(row_label("Space after", dim(), space_after_control(s), false));
-    }
-body
+    let line = row().w_full().gap(ROW_GAP).center_y().flex_wrap().child(density).child(copies);
+    col()
+        .w_full()
+        .gap(ROW_GAP)
+        .child(caption("Print"))
+        .child(line)
+        .child(row_label("Space after", dim(), space_after_control(s), false))
 }
 
 /// Blank paper below the pocket ticket, 0 to [`render::MAX_SPACE_MM`], in 5 mm steps: enough to
@@ -1617,7 +1576,7 @@ fn error_banner(s: &App, reason: String) -> El {
     // REVIEW MODE is a notice, not a fault: the faded red line sank into the dark footer. Keep
     // the red panel, but let the words use the bright text token. A real error keeps its red.
     // The startup banner uses REVIEW_STATUS; a click in --review instead writes the `send()`
-    // refusal ("Review mode: printing and Bluetooth are disabled."). Both are the same notice,
+    // refusal ("Review mode: printing and USB are disabled."). Both are the same notice,
     // so match the shared phrase rather than the exact string — but keep genuine faults red.
     let review = reason.to_lowercase().contains("review mode");
     let headline_ink = if review { ink() } else { red() };
@@ -1663,159 +1622,91 @@ fn battery_gauge(battery: Option<u8>) -> El {
         .child(el().size(2.0, 4.5).radius(1.0).fill(color.alpha(if battery.is_some() { 0.8 } else { 0.3 })))
 }
 
-/// How many bars of signal `rssi` is worth, out of four: good from −55 dBm, fair from −70, weak
-/// from −82, one bar below that, none when the printer has not said.
-fn signal_bars(rssi: Option<i16>) -> u8 {
-    match rssi {
-        None => 0,
-        Some(r) if r >= -55 => 4,
-        Some(r) if r >= -70 => 3,
-        Some(r) if r >= -82 => 2,
-        Some(_) => 1,
-    }
-}
-
-/// Four bars of reception, growing to the right; the one not earned stay drawn, dimmed, so the
-/// gauge always has its scale. The dBm itself stays in the pill's tooltip.
-fn signal(rssi: Option<i16>) -> El {
-    let lit = signal_bars(rssi);
-    let hue = match lit {
-        4 | 3 => mint(),
-        2 => amber(),
-        1 => red(),
-        _ => dim(),
+/// How the printer is doing, always in sight in the top bar, whatever panel is open: grey while it
+/// is awaited, a solid blue once it is detected, amber while it prints, red when a print did not
+/// work out. There is nothing to press: the app looks for the printer by itself.
+fn status_pill(s: &App) -> El {
+    let view = s.printer_view();
+    let (title, detail) = indicator_lines(s, &view);
+    let help = match &view {
+        PrinterView::Waiting => voice::WAITING_HINT.to_string(),
+        PrinterView::Trouble(why) => why.clone(),
+        _ => device_line(s).unwrap_or_else(|| title.clone()),
     };
-    let mut r = row().gap(1.5).center_y().h(12.0);
-    for i in 0..4u8 {
-        let h = 4.0 + 2.4 * i as f32;
-        r = r.child(el().size(2.5, h).radius(1.0).fill(if i < lit { hue } else { Color::WHITE.alpha(0.18) }));
-    }
-    r
-}
-
-/// True when the connected device is the label printer: the app can see it and talk to it, but
-/// pocket tickets cannot be printed on it. One source of truth: the same check the print path
-/// uses (`on_a_label_printer`), plus the link being actually up.
-fn label_online(s: &App) -> bool {
-    matches!(s.link, Link::Online(_)) && s.on_a_label_printer()
-}
-
-/// The connection pill: the battery gauge, its percentage and the signal's bars, or the link's
-/// state when there is nothing to show yet. Pressing it looks for the printer, or lets it go. The
-/// tooltip keeps what the bar's chip used to say: model, firmware and signal.
-fn status_pill(s: &App, bare: bool) -> El {
-    let label = match &s.link {
-        Link::Offline => "Offline".to_string(),
-        Link::Connecting => "Connecting…".to_string(),
-        // The label printer's battery is never read: a dash would read like a dead machine.
-        Link::Online(_) if label_online(s) => "label".to_string(),
-        Link::Online(_) => match s.battery {
-            Some(b) => format!("{b}%"),
-            None => "—".to_string(),
-        },
+    let (ground, edge, lamp, words) = match &view {
+        PrinterView::Waiting => (panel(), Color::WHITE.alpha(0.18), dim(), ink()),
+        PrinterView::Detected => (style::linked(), style::linked(), style::on_linked(), style::on_linked()),
+        PrinterView::Printing(_) => (panel(), amber(), amber(), ink()),
+        PrinterView::Trouble(_) => (panel(), red(), red(), ink()),
     };
-    let help = match &s.link {
-        Link::Offline => "Press to look for the printer".to_string(),
-        Link::Connecting => "Looking for the printer".to_string(),
-        // A label printer shows its device line too, so the user keeps the model, firmware and
-        // signal even though this app cannot print on it.
-        Link::Online(_) if label_online(s) => match device_line(s) {
-            Some(line) => format!("{line}\n{}", voice::label_unprintable()),
-            None => voice::label_unprintable().to_string(),
-        },
-        Link::Online(_) => device_line(s).unwrap_or_else(|| "Press to disconnect".into()),
-    };
-    row()
+    let mut pill = row()
         .key("status-pill")
-        .role("button")
-        .label(format!("Printer: {label}"))
-        .focusable(true)
+        .role("status")
+        .label(format!("Printer: {title}, {detail}"))
         .w(PILL_W)
         .h(PILL_H)
-        .px(10.0)
-        .gap(6.0)
+        .px(14.0)
+        .gap(10.0)
         .center_y()
         .radius(PILL_H / 2.0)
-        .fill(if bare { Color::TRANSPARENT } else { Color::BLACK.alpha(0.55) })
-        .border(if bare { 0.0 } else { 1.0 }, Color::WHITE.alpha(if bare { 0.0 } else { 0.2 }))
-        .child(battery_gauge(if matches!(s.link, Link::Online(_)) { s.battery } else { None }))
-        .child(text(label).font(type_::LABEL).color(ink()).truncate().grow(1.0).min_w(0.0))
-        .child(signal(s.rssi))
-        .on_press(|s: &mut App| {
-            match s.link.clone() {
-                // Offline, the pill is the shortcut to the fix: open the printers panel and look
-                // for printers, like the Scan key — not a blind connect that stops at "Choose a
-                // printer" when none is picked yet.
-                Link::Offline => {
-                    s.printers_open = true;
-                    s.scan_printers();
-                }
-                Link::Online(_) if !s.printing.is_busy() => s.disconnect(),
-                _ => {}
-            }
-            s.touch();
-        })
-        .help(help)
+        .fill(ground)
+        .border(1.0, edge)
+        .child(el().key("status-lamp").size(10.0, 10.0).radius(5.0).fill(lamp))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(title).font(rune::TextStyle::new(13.0, 600.0)).color(words).truncate())
+                .child(text(detail).font(type_::LABEL).color(words).truncate()),
+        );
+    if let Some(b) = s.battery.filter(|_| view != PrinterView::Waiting) {
+        // On a dark plate of its own: the gauge's green, amber and red would sink into the blue.
+        pill = pill.child(
+            row()
+                .key("status-battery")
+                .px(8.0)
+                .h(24.0)
+                .gap(5.0)
+                .center_y()
+                .radius(12.0)
+                .fill(style::on_linked())
+                .child(battery_gauge(Some(b)))
+                .child(text(format!("{b}%")).font(type_::LABEL).color(Color::WHITE)),
+        );
+    }
+    pill.help(help)
 }
 
+/// The two lines of the indicator: what it is, and what to know about it.
+fn indicator_lines(s: &App, view: &PrinterView) -> (String, String) {
+    match view {
+        PrinterView::Waiting => (voice::offline().to_string(), "Cable in, then hold its button".to_string()),
+        PrinterView::Detected => {
+            let state = s.info.state.map_or("on the USB cable", |state| state.summary());
+            (voice::DETECTED.to_string(), state.to_string())
+        }
+        PrinterView::Printing(p) => (format!("Printing {:.0}%", p * 100.0), voice::printing(*p).to_string()),
+        PrinterView::Trouble(why) => (voice::TROUBLE.to_string(), why.clone()),
+    }
+}
 
-/// The connection pill and the Print key as a plain footer row under the stage: pill on the left,
-/// key on the right. No absolute placement, no scaling with the case.
+/// The Print key as a plain footer row under the stage. No absolute placement, no scaling with the
+/// case. With no printer, the way to wake it is written out whole above the key.
 fn print_footer(s: &App) -> El {
     let label = if s.printing.is_busy() { "Printing." } else { "Print" };
-    let caret_label = if s.printers_open { "Close the printers" } else { "Open the printers" };
     let mut out = col().w_full().gap(8.0);
-    // Nothing to print with: say why the key is greyed out, and where the fix lives, on one dim
-    // line above the row — the picker sits far away at the top right.
     if matches!(s.link, Link::Offline) {
-        out = out.child(text(voice::no_printer().to_string()).font(type_::LABEL).color(dim()).wrap());
+        out = out.child(text(voice::WAITING_HINT.to_string()).key("waiting-hint").font(type_::LABEL).color(dim()).wrap());
     }
-    out = out.child(
+    out.child(
         row()
             .key("stage-footer")
             .w_full()
             .gap(CONTROLS_GAP)
             .center_y()
-            .child(
-                row()
-                    .gap(0.0)
-                    .radius(999.0)
-                    .fill(panel())
-                    .border(1.0, Color::WHITE.alpha(0.08))
-                    .child(status_pill(s, true))
-                    .child(
-                        row()
-                            .size(FOLD_W, FOLD_H)
-                            .center()
-                            .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(dim()).rotate(if s.printers_open { std::f32::consts::PI } else { 0.0 }).a11y_hidden())
-                            .child(hit_area(
-                                if s.printers_open { "printer-fold-shut".to_string() } else { "printer-fold-open".to_string() },
-                                caret_label.to_string(), Some(caret_label.to_string()),
-                                FOLD_W, FOLD_H, (HIT, HIT),
-                                |s: &mut App| s.toggle_printers(),
-                            )),
-                    ),
-            )
             .child(row().grow(1.0))
             .child(hero_button(s, label.to_string(), false)),
-    );
-    if s.printers_open {
-        out = out.child(printers_panel(s));
-    }
-    out
-}
-
-/// The machine's controls on a label stage: the connection pill and then the Print key, upright
-/// and in the flow under the turned case, where nothing turns them.
-fn label_controls(s: &App) -> El {
-    let label = if s.printing.is_busy() { "Printing…" } else { "Print" };
-    row()
-        .key("stage-controls")
-        .h(PRINT_H)
-        .gap(CONTROLS_GAP)
-        .center_y()
-        .child(status_pill(s, false))
-        .child(hero_button(s, label.to_string(), false))
+    )
 }
 
 /// "Version 0.2.0 is out": open the release page to get the installer, or dismiss.
@@ -1847,12 +1738,12 @@ fn brand(s: &App) -> El {
     // Five taps on the mark: the ghost says boo.
     .on_press(|s: &mut App| s.logo_tap());
     // The wordmark keeps a dry line under it, coming up out of the slot like paper out of the
-    // printer every minute. The box under TRONIC keeps the line's full height, so the wordmark
+    // printer every minute. The box under the name keeps the line's full height, so the wordmark
     // never moves; the line inside it grows from the bottom and is clipped, so the letters appear
-    // from below. When something is actually happening (connecting, printing, an error, a fresh
+    // from below. When something is actually happening (printing, an error, a fresh
     // result), the line says that instead, whole: the quip can wait.
     let fresh_done = s.printing.done_at().is_some_and(|t| s.clock - t < 6.0);
-    let busy = s.printing.is_busy() || matches!(s.link, Link::Connecting) || s.error.is_some() || fresh_done;
+    let busy = s.printing.is_busy() || s.error.is_some() || fresh_done;
     let (line, rise) = if busy { (s.status.clone(), 1.0) } else { (s.tagline().to_string(), s.tagline_reveal()) };
     let line_h = type_::LABEL.line_px();
     let slot = col().h(line_h).clip_rounded(0.0).justify_end().child(
@@ -1866,137 +1757,19 @@ fn brand(s: &App) -> El {
         col()
             .grow(1.0)
             .min_w(0.0)
-            .child(text("TRONIC".to_string()).font(type_::TITLE).color(coral()))
+            .child(text(crate::app::APP_NAME.to_string()).font(type_::TITLE).color(coral()))
             .child(slot),
     )
 }
 
-/// "Mini Pocket Printer_BLE · pocket printer · A2Y · V1.06LY · -51 dBm" once the printer has
-/// answered: which device it is first, then what it is, then what it said (the signal arrives
-/// with the connection, the model and firmware with their queries).
+/// "Tronic 5890 · A2Y · V1.06LY · ready" once the printer has answered.
 fn device_line(s: &App) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Link::Online(name) = &s.link {
-        parts.push(name.clone());
-        // The kind says what the machine is, so two Tronic devices never look alike.
-        if let Some(kind) = protocol::kind_of(name) {
-            parts.push(voice::device_kind(kind).to_string());
-        }
-    }
-    if let Some(m) = &s.info.model {
-        parts.push(m.clone());
-    }
-    if let Some(f) = &s.info.firmware {
-        parts.push(f.clone());
-    }
-    if let Some(rssi) = s.rssi {
-        parts.push(format!("{rssi} dBm"));
-    }
-    // The paper query's reply format is undocumented, so the raw hex is not user-facing; show
-    // nothing until it can be read as OK/empty.
-    if parts.is_empty() { None } else { Some(parts.join(" · ")) }
-}
-
-
-
-/// Short label for a printer kind, shown under the device name.
-fn device_kind_short(kind: protocol::Kind) -> &'static str {
-    match kind {
-        protocol::Kind::Label => "label",
-        protocol::Kind::Pocket => "pocket",
-    }
-}
-
-/// The small meta line under a discovered printer: kind and signal.
-fn printer_meta(kind: protocol::Kind, rssi: Option<i16>) -> String {
-    match rssi {
-        Some(r) => format!("{} · {r} dBm", device_kind_short(kind)),
-        None => device_kind_short(kind).to_string(),
-    }
-}
-
-/// The list of printers in the drawer's Printer space: scan, then pick a device. There is no
-/// "Automatic" row: the app only ever connects to the device named here.
-fn printers_panel(s: &App) -> El {
-    let scan_label = if s.scanning { "Scanning…" } else { "Scan" };
-    let mut scan = Button::new(scan_label).on_press(|s: &mut App| s.scan_printers());
-    if s.scanning {
-        scan = scan.disabled(true);
-    }
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(caption("Printers"))
-        .child(row().grow(1.0))
-        .child(scan.build(kit()));
-
-    let connected_name = match &s.link {
-        Link::Online(name) => Some(name.as_str()),
-        _ => None,
-    };
-    let status = col()
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(match connected_name {
-                Some(name) => format!("Connected: {name}"),
-                None => "No printer connected".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(if connected_name.is_some() { ink() } else { dim() })
-            .wrap(),
-        )
-        .child(
-            text(match &s.preferred {
-                Some(name) => format!("Choice: {name}"),
-                None => "No printer chosen yet".to_string(),
-            })
-            .font(type_::LABEL)
-            .color(dim())
-            .wrap(),
-        );
-
-    let mut list = col().w_full().gap(ROW_GAP).child(status);
-
-    if s.discovered.is_empty() {
-        let note = if s.scanning { "Scanning…" } else { "No printer found yet. Press Scan." };
-        list = list.child(text(note.to_string()).font(type_::LABEL).color(dim()).wrap());
-    } else {
-        for d in &s.discovered {
-            let connected = connected_name == Some(d.name.as_str());
-            let chosen = s.preferred.as_deref() == Some(&d.name);
-            let name = d.name.clone();
-            let kind = d.kind;
-            let right: El = if connected {
-                text("Connected".to_string()).font(type_::LABEL).color(style::linked())
-            } else if chosen {
-                text("In use".to_string()).font(type_::LABEL).color(ink())
-            } else {
-                Button::new("Use")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut App| s.prefer(&name, kind))
-                    .build(kit())
-            };
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(ROW_GAP)
-                    .center_y()
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(text(d.name.clone()).font(type_::BODY).color(if connected || chosen { ink() } else { dim() }).wrap())
-                            .child(text(printer_meta(d.kind, d.rssi)).font(type_::LABEL).color(dim())),
-                    )
-                    .child(right),
-            );
-        }
-    }
-
-    card(col().w_full().gap(ROW_GAP).child(head).child(list))
+    let Link::Online(name) = &s.link else { return None };
+    let mut parts = vec![name.clone()];
+    parts.extend(s.info.model.clone());
+    parts.extend(s.info.firmware.clone());
+    parts.extend(s.info.state.map(|state| state.summary().to_string()));
+    Some(parts.join(" · "))
 }
 
 /// One tab. The lit pill is drawn separately and slides between tabs, so this only colours text.
@@ -2035,10 +1808,8 @@ fn tabs(s: &App) -> El {
     r
 }
 
-/// The one row above the stage: the brand alone. The printer is chosen in the printer panel
-/// under the scene — the Offline pill opens it and scans. The four modes live in the gallery's
-/// head now; the connection pill and Print live on the case, and the palettes in the drawer,
-/// so the bar stays a bar.
+/// The one row above the stage: the brand on the left, the printer indicator on the right. The
+/// four modes live in the gallery's head and the palettes in the drawer, so the bar stays a bar.
 fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
     row()
         .key("top-bar")
@@ -2046,6 +1817,7 @@ fn top_bar(s: &App, _drop_h: Option<f32>, _stage_w: Option<f32>) -> El {
         .gap(8.0)
         .center_y()
         .child(brand(s))
+        .child(status_pill(s))
 }
 
 /// The caret that opens or closes the gallery: a rotated chevron in a small box. Closing turns it
@@ -2177,7 +1949,7 @@ fn themes_panel(s: &App) -> El {
         .child(col().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content).scroll_bar(k))
 }
 
-/// The right zone of the scene: the mode's settings, then the printers to choose from, then
+/// The right zone of the scene: the mode's settings, then
 /// density, copies and paper, one under the other. Always built — the settings belong to the
 /// page, not to the drawer of galleries — so the stage keeps its counterpart on the right
 /// whether the drawer is open or not. No scroll: the column is short enough at the smallest
@@ -2244,71 +2016,10 @@ const MACHINE_MIN: f32 = 0.5;
 /// The stage's padding round the preview (`stage-frame`), which the machine shares with a ghost.
 const STAGE_PAD: f32 = 18.0;
 /// The room between the stage frame and the footer row. The frame keeps its side and top padding
-/// but none at the bottom, so this gap is the whole space between the printer's foot and its pill
-/// and key. It stays within `STAGE_PAD`: what the stage has left over belongs above the ticket,
+/// but none at the bottom, so this gap is the whole space between the printer's foot and its
+/// key. It stays within `STAGE_PAD`: what the stage has left over belongs above the ticket,
 /// where a longer ticket would grow, not between the case and its own controls.
 const STAGE_FOOT_GAP: f32 = 10.0;
-
-/// A label printer gets a scene of its own (`label_stage`): the case turned, the tag coming out of
-/// its slot. A pocket printer keeps its ticket standing out of the slit above the case, so the two
-/// layouts are exclusive.
-fn label_stage_is_side_by_side(label: bool) -> bool {
-    label
-}
-
-/// Whether the label stage builds the machine's controls itself, in the flow under its turned case
-/// (`label_controls`). The pair is built exactly once: a label stage draws it in the flow and the
-/// footer row (`print_footer`) under the scene is skipped, or the stage is a pocket one and the
-/// footer row is the pair. A label printer with no sheet yet is drawn as the pocket layout — no
-/// label stage is built at all — so the footer row is then its only pair and must stay.
-fn label_stage_draws_controls(label: bool, has_paper: bool) -> bool {
-    label_stage_is_side_by_side(label) && has_paper
-}
-
-/// Radians the label printer's case is turned, clockwise. Its picture is 600 wide by 290 tall with
-/// the slot running along the top (`SLIT_Y`), so a quarter turn stands the case up — visually
-/// `LABEL_CASE_W` by `LABEL_CASE_H` — with the slot on its right flank, where the tag comes out.
-/// Rune reads a positive angle as clockwise.
-fn label_printer_turn() -> f32 {
-    std::f32::consts::FRAC_PI_2
-}
-
-/// The turned case as it looks on the desk: `MACHINE_H` across and `MACHINE_W` tall.
-const LABEL_CASE_W: f32 = MACHINE_H;
-const LABEL_CASE_H: f32 = MACHINE_W;
-
-/// Where the case's own 600 x 290 box goes inside the `LABEL_CASE_W` x `LABEL_CASE_H` it looks
-/// like: a turn only draws turned (the layout box keeps its size), so the box is pushed out by
-/// half the difference to put its middle on the middle of the scene.
-fn label_case_origin() -> (f32, f32) {
-    ((LABEL_CASE_W - MACHINE_W) / 2.0, (LABEL_CASE_H - MACHINE_H) / 2.0)
-}
-
-/// Where the tag's left edge sits from the case's left: the slot's front lip is `SLIT_FRONT` in
-/// from the top of the picture, and the turn brings that edge in from the case's right edge by the
-/// same amount. The tag starts there and covers the lip's band, so it reads as coming out of the
-/// slot — as a pocket ticket covers the band above its slit.
-fn label_tag_left() -> f32 {
-    LABEL_CASE_W - SLIT_FRONT
-}
-
-/// The scene's width: the tag leaves the slot and runs on past the case's right edge.
-fn label_pair_w(tag_w: f32) -> f32 {
-    label_tag_left() + tag_w
-}
-
-/// The gap between the pair and the controls under it, in points.
-const LABEL_CONTROLS_GAP: f32 = 12.0;
-
-/// How much the pair is shrunk so that it and the controls under it fit the stage, both ways: the
-/// controls' height under the case, and the stage's width, or the tag would run off the right edge
-/// on a narrow window. Full size on the 700 pt stage the app's window gives, `MACHINE_MIN` at the
-/// smallest, like the pocket case.
-fn label_scene_k(drop_h: Option<f32>, stage_w: Option<f32>, pair_w: f32) -> f32 {
-    let down = drop_h.map_or(1.0, |h| (h - PRINT_H - LABEL_CONTROLS_GAP - 8.0) / LABEL_CASE_H);
-    let across = stage_w.map_or(1.0, |w| (w - 2.0 * STAGE_PAD) / pair_w.max(1.0));
-    down.min(across).clamp(MACHINE_MIN, 1.0)
-}
 
 /// The paper slit: left edge, width, top, and the front lip where the paper enters.
 const SLIT_X: f32 = 64.0;
@@ -2316,32 +2027,16 @@ const SLIT_W: f32 = 472.0;
 const SLIT_Y: f32 = 78.0;
 const SLIT_FRONT: f32 = 86.0;
 
-/// The label case's slot, in the same 600 x 290 box (`label-printer.svg`): short — one label,
-/// centred — where the pocket case's runs nearly the whole top.
-const LABEL_SLIT_X: f32 = 220.0;
-const LABEL_SLIT_W: f32 = 160.0;
-
-/// Where the paper leaves the case, as left edge and width: the two pictures give their slot
-/// different lengths, so the band of paper in it, the bare stub and the chrome have to follow the
-/// case that is drawn or they spill past its slot. The lip and the top are shared.
-fn slit_x_w(label: bool) -> (f32, f32) {
-    if label { (LABEL_SLIT_X, LABEL_SLIT_W) } else { (SLIT_X, SLIT_W) }
-}
-
 /// The printer as it looks on the desk: a soft white cube with the paper leaving a slit across its
-/// top, one lamp low on the front (blue when connected, amber while working or connecting, red
-/// when off) and a USB-C port on the side. Its controls (the connection pill and the Print key)
-/// are now a full-width footer row under the scene (`print_footer`), no longer drawn over the
-/// stage on this front or beside a shrunk case. The ticket stands above it and runs into the slit.
-/// The lamp's colour without a scene: linked and idle is blue, amber while working or
-/// connecting, red when off. The view used to choose inline; a pure helper lets the four
-/// states be asserted directly (TP-150).
+/// top, one lamp low on the front and a USB-C port on the side. The Print key is in a full-width
+/// footer row under the scene (`print_footer`). The ticket stands above it and runs into the slit.
+/// The lamp's colour without a scene: detected and idle is blue, amber while working, grey while
+/// the printer is awaited. A pure helper lets the states be asserted directly (TP-150).
 fn lamp_color(link: &Link, busy: bool) -> Color {
     match link {
         Link::Online(_) if busy => amber(),
         Link::Online(_) => style::linked(),
-        Link::Connecting => amber(),
-        Link::Offline => red(),
+        Link::Offline => dim(),
     }
 }
 
@@ -2349,12 +2044,10 @@ fn printer_body(s: &App, armed: bool) -> El {
     let light = lamp_color(&s.link, s.printing.is_busy());
     let online = matches!(s.link, Link::Online(_));
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
-    let label = s.on_a_label_printer();
     // Keyed so headless tests can tell whether the case is drawn at all: it is hidden while no
     // printer is connected, but its look is untouched when it is shown.
     let mut m = col().key("printer-case").w(MACHINE_W).h(MACHINE_H);
-    let art = if label { &s.printer_art_label } else { &s.printer_art };
-    if let Some(art) = art {
+    if let Some(art) = &s.printer_art {
         m = m.child(el().absolute(0.0, 0.0).size(MACHINE_W, MACHINE_H).pixels_fit(art.pixels(), SurfaceFit::Fit));
     }
     // With nothing to print only a short stub of paper shows in the slit (it springs up when a
@@ -2369,8 +2062,7 @@ fn printer_body(s: &App, armed: bool) -> El {
         0.0
     };
     if tail > 0.0 {
-        let (slit_x, slit_w) = slit_x_w(label);
-        let w = slit_w - 8.0;
+        let w = SLIT_W - 8.0;
         // The ticket above fades to a darker, shaded paper at its bottom edge (as if going back
         // into the slot), so a ticket's tail picks that up and darkens on towards the slit. A bare
         // stub is fresh paper: bright, shading only a little. The outer strips are the margins the
@@ -2380,7 +2072,7 @@ fn printer_body(s: &App, armed: bool) -> El {
         let rim = |x: f32| el().absolute(x, 0.0).size(40.0, tail).fill(Color::BLACK.alpha(0.06));
         m = m.child(
             el()
-                .absolute(slit_x + 4.0, SLIT_FRONT - tail)
+                .absolute(SLIT_X + 4.0, SLIT_FRONT - tail)
                 .size(w, tail)
                 .gradient(top, bottom)
                 .shadow(0.0, 8.0, Color::BLACK.alpha(0.28))
@@ -2388,46 +2080,14 @@ fn printer_body(s: &App, armed: bool) -> El {
                 .child(rim(w - 40.0)),
         );
     }
-    // No controls are built here: the pair now lives in a footer row under the scene (`print_footer`),
-    // so a long ticket no longer hands it to the side. Only the lamp stays as the
-    // case's live part.
-    let lamp = if label {
-        let mut ring = el()
-            .absolute(262.0, 186.0)
-            .size(76.0, 76.0)
-            .radius(38.0)
-            .border(3.0, light)
-            .shadow(0.0, 16.0, light.alpha(0.85));
-        if s.fx_on && matches!(s.link, Link::Connecting) {
-            // A slow radar ring around the button while connecting.
-            ring = ring.child(
-                fx::slot(fx::PULSE, [0.0, fx::AMBER, 2.4, 22.0])
-                    .absolute(-10.0, -10.0)
-                    .size(96.0, 96.0)
-                    .radius(48.0)
-                    .effect_bleed(22.0),
-            );
-        }
-        ring
-    } else {
-        let mut bar = el()
-            .absolute(278.0, 200.0)
-            .size(44.0, 12.0)
-            .radius(6.0)
-            .fill(light)
-            .shadow(0.0, 16.0, light.alpha(0.85));
-        if s.fx_on && matches!(s.link, Link::Connecting) {
-            // A small, slow radar ring around the light only.
-            bar = bar.child(
-                fx::slot(fx::PULSE, [0.0, fx::AMBER, 2.4, 22.0])
-                    .absolute(-4.0, -4.0)
-                    .size(52.0, 20.0)
-                    .radius(10.0)
-                    .effect_bleed(22.0),
-            );
-        }
-        bar
-    };
+    // No controls are built here: the Print key lives in a footer row under the scene
+    // (`print_footer`). Only the lamp stays as the case's live part.
+    let lamp = el()
+        .absolute(278.0, 200.0)
+        .size(44.0, 12.0)
+        .radius(6.0)
+        .fill(light)
+        .shadow(0.0, 16.0, light.alpha(0.85));
     m.child(lamp)
 }
 
@@ -2435,12 +2095,11 @@ fn printer_body(s: &App, armed: bool) -> El {
 /// haze, lightning. Drawn above the ticket so the flames lick the paper rather than hide behind it.
 fn printer_fx(s: &App, _armed: bool) -> El {
     let mut m = col().w(MACHINE_W).h(MACHINE_H);
-    let (slit_x, slit_w) = slit_x_w(s.on_a_label_printer());
     if s.fx_on {
         let (flame, smoke) = (s.flame(), s.smoke());
         // The slit's front lip is liquid chrome; the metal only flows while the printer works.
         let flow = if s.printing.is_busy() || flame > 0.0 { 0.6 } else { 0.0 };
-        m = m.child(fx::slot(fx::CHROME, [0.0, 0.0, flow, 0.0]).absolute(slit_x, SLIT_FRONT - 1.0).size(slit_w, 3.0).radius(1.5));
+        m = m.child(fx::slot(fx::CHROME, [0.0, 0.0, flow, 0.0]).absolute(SLIT_X, SLIT_FRONT - 1.0).size(SLIT_W, 3.0).radius(1.5));
         if flame > 0.0 || smoke > 0.0 {
             // Flames while it prints; once the job is done they die down and only smoke is left,
             // drifting up off the paper for a few seconds. The fire keeps feeding its flames
@@ -2452,7 +2111,7 @@ fn printer_fx(s: &App, _armed: bool) -> El {
             } else {
                 (45.0, 0.55 * smoke.min(1.0), 2.0)
             };
-            m = m.child(fx::slot(fx::FIRE, [height, intensity, 0.0, rate]).absolute(slit_x, SLIT_Y).size(slit_w, 8.0).radius(4.0).effect_bleed(220.0));
+            m = m.child(fx::slot(fx::FIRE, [height, intensity, 0.0, rate]).absolute(SLIT_X, SLIT_Y).size(SLIT_W, 8.0).radius(4.0).effect_bleed(220.0));
         }
         if flame > 0.0 {
             m = m.child(fx::slot(fx::HAZE, [170.0, 1.3 * flame, 0.0, 0.0]).effect_backdrop(true).absolute(0.0, -120.0).size(MACHINE_W, 196.0));
@@ -2466,43 +2125,6 @@ fn printer_fx(s: &App, _armed: bool) -> El {
 fn at_machine(inner: El, k: f32) -> El {
     let inner = if k < 0.999 { inner.scale(k).origin(0.5, 1.0) } else { inner };
     col().items_center().pin(Some(0.0), None, Some(0.0), Some(0.0)).child(inner)
-}
-
-/// The label printer's stage: the case turned a quarter turn clockwise (`label_printer_turn`) so
-/// the slot that runs along the top of its picture faces right, the tag coming out of that slot,
-/// and the machine's controls upright under the pair. A turn only draws turned, so the case keeps
-/// its 600 x 290 layout box: the pair sets up the `LABEL_CASE_W` x `LABEL_CASE_H` the case looks
-/// like and pushes the box out into it (`label_case_origin`).
-fn label_stage(s: &App, armed: bool, sheet: El, k: f32, case_visible: bool) -> El {
-    let (case_x, case_y) = label_case_origin();
-    // No printer connected means no case on the stage either: keep the tag (and the ghost) as the
-    // thing to look at while Offline or Connecting, exactly as the pocket layout does.
-    let case = printer_body(s, armed).absolute(case_x, case_y).rotate(label_printer_turn());
-    // The tag's left edge on the slot's lip and its middle at the middle of the slot's length:
-    // the label case's slot takes one label and is centred on the picture, so the tag is centred
-    // on the case's height.
-    let tag_h = s.ticket_height();
-    let tag = sheet.absolute(label_tag_left(), (LABEL_CASE_H - tag_h) / 2.0);
-    let (pair_w, pair_h) = (label_pair_w(preview_w(s)), LABEL_CASE_H);
-    let mut pair = col().size(pair_w, pair_h);
-    if case_visible {
-        pair = pair.child(case);
-    }
-    let pair = pair.child(tag);
-    // A short stage shrinks the pair whole, its box with it so the controls follow; the controls
-    // themselves never shrink or turn, they stay legible under the case.
-    let pair = if k < 0.999 {
-        col().size(pair_w * k, pair_h * k).child(pair.scale(k).origin(0.0, 0.0))
-    } else {
-        pair
-    };
-    col()
-        .key("stage-group")
-        .gap(LABEL_CONTROLS_GAP)
-        .items_start()
-        .child(pair)
-        // Under the case rather than under the pair: the controls belong to the machine.
-        .child(col().w(LABEL_CASE_W * k).items_center().child(label_controls(s)))
 }
 
 /// A small row of round chips, one for each colour palette (its background with its accent in the
@@ -2583,11 +2205,6 @@ fn stage_foot_gap() -> f32 {
 /// the printer-plus-ticket group. Shared by the stage and by the top bar's `fit NN%`, so the two
 /// never disagree.
 fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (f32, f32, f32) {
-    // A label printer stands beside its label (`label_stage_is_side_by_side`), which is short and
-    // wide: nothing above it, nothing to turn, so the sheet is shown whole at its real size.
-    if label_stage_is_side_by_side(s.on_a_label_printer()) {
-        return (1.0, 1.0, stage_w.map_or(MACHINE_W * 2.0, |w| w - 36.0));
-    }
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
     let turned = has_paper && s.preview_turned();
     // A long ticket is scaled down to fit whole on the stage, never below half size; while a part
@@ -2613,7 +2230,7 @@ fn stage_fit(s: &App, drop_h: Option<f32>, stage_w: Option<f32>) -> (f32, f32, f
         // the printer leaves above the slit. Once the group is turned, its first edge must also
         // stay inside the turned layer's side (`frame_h / 2 + MACHINE_W / 2 - ticket_floor`),
         // otherwise that edge is cut by the layer the rotated group draws into. Take the tighter
-        // window; never scale below 0.25. The pocket (unturned) and label cases keep their
+        // window; never scale below 0.25. The unturned case keeps its
         // geometry, and the write bar is untouched.
         let ticket_floor = MACHINE_H - SLIT_FRONT;
         let window = (frame_h - ticket_floor - 24.0)
@@ -2713,7 +2330,7 @@ fn title_card(s: &App, fit: f32) -> El {
 fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), tk_room: Option<WindowRoom>) -> (El, Option<El>) {
     let has_paper = matches!((&s.preview, &s.composed), (Some(_), Ok(_)));
     // There is no point drawing a printer when none is connected. The case (and its slit effects)
-    // only appears from Online onward; while Offline or Connecting the stage keeps the ticket and
+    // only appears from Online onward; while Offline the stage keeps the ticket and
     // the ghost, so there is still something to read and write on.
     let case_visible = matches!(s.link, Link::Online(_));
     let turned = has_paper && s.preview_turned();
@@ -2732,20 +2349,6 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         (Some(image), Ok(bitmap)) => {
             let full = render::preview_height(bitmap) as f32;
             let mut paper = el().key("paper").w(w_px).pixels(image.pixels());
-            if s.mode == Mode::Image && s.on_a_label_printer() && !s.printing.is_busy() {
-                let (shown_w, shown_h) = (w_px * fit, full * fit);
-                paper = paper.on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-                    if d.phase == Phase::Move {
-                        let c = s
-                            .pic_opts
-                            .crop
-                            .get_or_insert(render::Crop::centered(30.0 / 14.0));
-                        crop_drag(c, d.dx, d.dy, shown_w, shown_h);
-                        s.touch();
-                        tx.instant();
-                    }
-                });
-            }
             if s.fx_on && s.printing.done_at().is_some_and(|t| s.clock - t < 2.2) {
                 let t0 = s.printing.done_at().unwrap_or(0.0) as f32;
                 paper = paper.child(fx::slot(fx::SPARKLES, [t0, 16.0, 9.0, fx::WHITE]).absolute(0.0, 0.0).size(w_px, full).effect_bleed(30.0));
@@ -2792,14 +2395,10 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     // Three layers, painted in this order: the printer's body at the bottom, the ticket standing
     // out of its slit (pinned so its bottom edge sits on the slit, over the body), and the effects
     // on top of both. A bubble for the empty state stays above the printer instead.
-    // A label printer has a scene of its own: the case turned so its slot faces right, the tag
-    // coming out of it (`label_stage`). With nothing to put there it keeps the pocket layout. The
-    // pocket scene is untouched: the printer and its ticket are one group, so a sideways theme can
-    // turn all of it, and the turn (and the change of scale) is animated by Rune because the group
-    // keeps its key.
-    let side_by_side = label_stage_draws_controls(s.on_a_label_printer(), has_paper);
+    // The printer and its ticket are one group, so a sideways theme can turn all of it, and the
+    // turn (and the change of scale) is animated by Rune because the group keeps its key.
     let shown_ticket_h = ticket_h * fit;
-    let k = if turned || side_by_side {
+    let k = if turned {
         1.0
     } else if has_paper && room.is_finite() {
         // The ticket's fit is never traded away to close a gap: only the case gives way, and it
@@ -2809,11 +2408,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         1.0
     };
     let ticket_floor = if has_paper { (MACHINE_H - SLIT_FRONT) * k } else { MACHINE_H - 14.0 };
-    let group = if side_by_side {
-        label_stage(s, armed, sheet, label_scene_k(drop_h, stage_w, label_pair_w(w_px)), case_visible)
-    } else {
+    let group = {
         // The group's own frame, not the stage's full width: `drop_zone`'s `items_center` then gives
-        // it a left pad equal to its right one for a plain ticket, a long one and a turned label.
+        // it a left pad equal to its right one for a plain ticket and a long one.
         let group_w = stage_group_w(MACHINE_W * k, w_px * fit);
         let mut pocket = col().key("stage-group").w(group_w);
         // Only a connected printer has a body and slit effects. The sheet is pinned to the group's
@@ -2857,8 +2454,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     }
     // With a ticket on the paper the ghost floats round it: above the printer and the ticket in z,
     // but always outside the ticket's rectangle, so no ink is covered. A turned ticket lies across
-    // the stage and leaves it no room; a label's sheet is not centred on its case, so the round of
-    // spots does not describe where it stands; a stage too narrow for every spot simply goes without.
+    // the stage and leaves it no room; a stage too narrow for every spot simply goes without.
     // His room is not the stage's box any more but the window below the top bar (`WindowRoom`,
     // read by `view`): the layer built here is pinned over the whole scene by `view`, after it.
     let mut tk: Option<El> = None;
@@ -2867,23 +2463,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             let WindowRoom { window: (_, _, ww, wh), top, stage_at: (sx, sy) } = wr;
             let (w, h) = (sw - 2.0 * STAGE_PAD, dh);
             let tw = preview_w(s) * fit;
-            let (ticket, case_right) = if side_by_side {
-                // Label stage: the turned case with the tag out of its slot, centred on the stage
-                // box. TK stands beside it on the same resting spots; nothing is cut out of the
-                // room, so the tag and the case keep their places.
-                let pair_w = label_pair_w(preview_w(s));
-                let label_k = label_scene_k(drop_h, stage_w, pair_w);
-                let pair_left = (w - pair_w * label_k) / 2.0;
-                let ticket = (pair_left, 0.0, pair_w * label_k, LABEL_CASE_H * label_k);
-                let (case_x, _case_y) = label_case_origin();
-                let case_right = pair_left + (case_x + LABEL_CASE_W) * label_k;
-                (ticket, case_right)
-            } else {
-                let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
-                let ticket = ((w - tw) / 2.0, dh - ticket_floor - shown, tw, shown);
-                let case_right = w / 2.0 + MACHINE_W * k / 2.0;
-                (ticket, case_right)
-            };
+            let shown = shown_ticket_h.min((dh - ticket_floor).max(0.0));
+            let ticket = ((w - tw) / 2.0, dh - ticket_floor - shown, tw, shown);
+            let case_right = w / 2.0 + MACHINE_W * k / 2.0;
             let (line, typing) = s.ghost_line_shown();
             // The card takes the room the stage leaves beside the paper, up to its widest: a
             // narrow window gets a taller, narrower bubble rather than a clipped one.
@@ -2922,11 +2504,6 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
             });
         }
     }
-// The pill and the key travel as one row: on the case while it can wear them, beside it once a
-    // long ticket has shrunk it. The row keeps its key across both places, so Rune glides the pair
-    // from one to the other instead of jumping. A label stage builds its controls in the flow under
-    // the turned case (`label_controls`), where they never turn, so the overlay is not added there:
-    // doing so would draw the pill and the Print key twice on the same stage.
     if armed {
         // A picture lands on the preview; a theme tile dressed the text and prints it.
         let what = if s.drag.as_ref().is_some_and(|d| d.theme.is_some()) { "Let go to print" } else { "Let go to preview" };
@@ -2937,9 +2514,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         .key("stage-frame")
         .w_full()
         .grow(1.0)
-        // The stage is what gives way in the row: the printer's case and the turned label pair
-        // inside it are wide, and a min width taken from their content would push the settings
-        // column past the window's right edge (the Scan key was cut off).
+        // The stage is what gives way in the row: the printer's case inside it is
+        // wide, and a min width taken from its content would push the settings column past the
+        // window's right edge.
         .min_w(0.0)
         .min_h(0.0)
         .padding(18.0)
@@ -2960,12 +2537,9 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
     }
     // The printing states live under the stage now that the big Print button is a top-bar pill.
     // `min_w(0.0)`: the scene is the row's soft child. Without it its min width is its content's —
-    // the 600 pt printer case, the turned label pair — and the row, which cannot shrink the three
+    // the 600 pt printer case — and the row, which cannot shrink the three
     // fixed columns, grew past the window and had the settings column clipped at its right edge.
-    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(stage_foot_gap()).child(stage);
-    if !side_by_side {
-        out = out.child(print_footer(s));
-    }
+    let mut out = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).gap(stage_foot_gap()).child(stage).child(print_footer(s));
     if s.printing.is_busy() {
         out = out.child(Progress::new(Some(s.printing.progress())).build(kit()));
     }
@@ -2973,16 +2547,6 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         out = out.child(error_banner(s, e));
     }
     (out, tk)
-}
-
-/// Move the crop window by dragging the picture on the paper: the window moves the opposite way
-/// (pulling the picture pulls what is shown with it). The result is clamped to [0, 1].
-fn crop_drag(c: &mut render::Crop, dx: f32, dy: f32, w: f32, h: f32) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    c.x = (c.x - dx / w).clamp(0.0, 1.0);
-    c.y = (c.y - dy / h).clamp(0.0, 1.0);
 }
 
 /// The empty Codes sheet is one big box for the code: a press starts the code text on the paper,

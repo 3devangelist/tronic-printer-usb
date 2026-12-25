@@ -1,55 +1,20 @@
 //! Wire protocol of the Lidl Tronic / Silvercrest 5890 "Mini Pocket Printer" (firmware `V1.06LY`,
-//! model `A2Y`). It was verified on a real unit; the layout follows the community write-up in
-//! github.com/dimer47/PocketPrinter5890 (`docs/PROTOCOL_SPEC.md`).
+//! model `A2Y`), as it is spoken over the USB cable. The command set follows the community write-up
+//! in github.com/dimer47/PocketPrinter5890 (`docs/PROTOCOL_SPEC.md`); the sequence of a job is the
+//! one that was proven on paper over USB.
 //!
-//! Everything goes to the write characteristic `FF02` (write without response). The printer
-//! answers on `FF01` (solicited replies) and `FF03` (status and flow control):
-//!
-//! * `01 nn` on `FF03` grants `nn` more packets (credits, not a status).
-//! * `02 bb 00` on `FF03` is a battery report, `bb` being a percentage.
-//!
-//! A job is an activation sequence, raster bands (`GS v 0`) and a stop command. Without the
-//! activation the printer acknowledges every packet and prints nothing.
+//! A job is an activation, a wake-up, the darkness, raster bands (`GS v 0`), a paper advance and a
+//! stop command. Without the activation the printer takes everything and prints nothing.
 
 /// Printable width in dots (58 mm paper at 203 dpi).
 pub const WIDTH_DOTS: usize = 384;
 /// Bytes per raster line.
 pub const WIDTH_BYTES: usize = WIDTH_DOTS / 8;
-/// Largest payload per BLE write; 180 is what the printer takes reliably.
-pub const PACKET_SIZE: usize = 180;
 /// Raster lines per `GS v 0` command. One large command is dropped by the printer.
 pub const BAND_LINES: usize = 24;
 
-pub const WRITE_CHAR: u128 = 0x0000ff02_0000_1000_8000_00805f9b34fb;
-pub const NOTIFY_REPLY: u128 = 0x0000ff01_0000_1000_8000_00805f9b34fb;
-pub const NOTIFY_STATUS: u128 = 0x0000ff03_0000_1000_8000_00805f9b34fb;
-
-/// Advertised name prefix of the pocket printer.
-pub const NAME: &str = "Mini Pocket Printer";
-
-/// The kinds of Tronic printers this app knows how to talk to. A device name maps to at
-/// most one kind (see [`Kind::kind_of`]); anything else is not ours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Pocket,
-    Label,
-}
-
-/// Which kind a device name belongs to, if any. The two names Tronic puts on these
-/// devices; a third will be a line here.
-pub fn kind_of(name: &str) -> Option<Kind> {
-    if name.starts_with("Mini Pocket Printer") {
-        Some(Kind::Pocket)
-    } else if name.starts_with("ML Printer") {
-        Some(Kind::Label)
-    } else {
-        None
-    }
-}
-
-const ENABLE: [u8; 4] = [0x10, 0xFF, 0xF1, 0x03];
+pub const ENABLE: [u8; 4] = [0x10, 0xFF, 0xF1, 0x03];
 const WAKE: [u8; 12] = [0; 12];
-const INIT: [u8; 2] = [0x1B, 0x40];
 const STOP: [u8; 4] = [0x10, 0xFF, 0xF1, 0x45];
 
 /// Print darkness.
@@ -115,8 +80,8 @@ impl Bitmap {
     }
 }
 
-/// The commands of one print job, in order. Each entry is sent as one logical command; the
-/// transport splits it into [`PACKET_SIZE`] packets and waits for credits before each.
+/// The commands of one print job, in order. Each entry goes to the printer as one write, at the pace
+/// set by `usb.rs`.
 #[cfg(test)]
 pub fn job(bitmap: &Bitmap, density: Density) -> Vec<Vec<u8>> {
     job_with_feed(bitmap, density, TEAR_OFF_DOTS)
@@ -144,13 +109,13 @@ impl Bitmap {
 
 /// Only advance the paper, as the end of a stream of live batches.
 pub fn feed_only(dots: u8) -> Vec<Vec<u8>> {
-    vec![ENABLE.to_vec(), WAKE.to_vec(), INIT.to_vec(), vec![0x1B, 0x4A, dots], STOP.to_vec()]
+    vec![ENABLE.to_vec(), WAKE.to_vec(), vec![0x1B, 0x4A, dots], STOP.to_vec()]
 }
 
 /// Like [`job`], but with the paper advance after the picture set by the caller; `0` adds none,
 /// so consecutive batches join without a white gap.
 pub fn job_with_feed(bitmap: &Bitmap, density: Density, feed_dots: u8) -> Vec<Vec<u8>> {
-    let mut out = vec![ENABLE.to_vec(), WAKE.to_vec(), INIT.to_vec(), density.command().to_vec()];
+    let mut out = vec![ENABLE.to_vec(), WAKE.to_vec(), density.command().to_vec()];
     let wb = bitmap.width_bytes();
     for start in (0..bitmap.height).step_by(BAND_LINES) {
         let lines = BAND_LINES.min(bitmap.height - start);
@@ -165,36 +130,40 @@ pub fn job_with_feed(bitmap: &Bitmap, density: Density, feed_dots: u8) -> Vec<Ve
     out
 }
 
-/// DP-L13 / ML Printer_BLE: activation, wake, raster bands (content then one blank band), the
-/// alignment tail (`10 0C` then `1B 4A 28`), and stop last. No density command.
-pub fn label_job(bitmap: &Bitmap, _density: Density) -> Vec<Vec<u8>> {
-    let mut out = vec![
-        vec![0x10, 0xFF, 0xF1, 0x03],
-        vec![0x00; 12],
-    ];
-    let wb = bitmap.width_bytes();
-    for start in (0..bitmap.height).step_by(BAND_LINES) {
-        let lines = BAND_LINES.min(bitmap.height - start);
-        let mut band = vec![0x1D, 0x76, 0x30, 0x00, wb as u8, 0x00, (lines & 0xFF) as u8, (lines >> 8) as u8];
-        band.extend_from_slice(&bitmap.data[start * wb..(start + lines) * wb]);
-        out.push(band);
-    }
-    // One blank band after the content, as measured on the real device.
-    let mut blank_band = vec![0x1D, 0x76, 0x30, 0x00, wb as u8, 0x00, BAND_LINES as u8, 0x00];
-    blank_band.extend(vec![0u8; BAND_LINES * wb]);
-    out.push(blank_band);
-    out.push(vec![0x10, 0x0C]);
-    out.push(vec![0x1B, 0x4A, 0x28]);
-    out.push(vec![0x10, 0xFF, 0xF1, 0x45]);
-    out
+/// Bytes before the picture data of a raster band.
+pub const BAND_HEADER: usize = 8;
+
+/// Whether a command is a raster band.
+pub fn is_band(cmd: &[u8]) -> bool {
+    cmd.len() > BAND_HEADER && cmd.starts_with(&[0x1D, 0x76, 0x30, 0x00])
 }
 
-/// Read-only queries. Each is sent inside the activation sequence and answered on `FF01`.
+/// How many lines a raster band has: what the pace is counted in, as a narrow picture takes as long
+/// to burn as a wide one.
+pub fn band_lines(band: &[u8]) -> usize {
+    usize::from(band[6]) + 256 * usize::from(band[7])
+}
+
+/// The commands this app may send, and no others: the printer also knows some that change its
+/// firmware or its factory settings. Checked once more right before a job goes out.
+pub fn is_allowed(cmd: &[u8]) -> bool {
+    match cmd {
+        [0x1D, 0x76, 0x30, 0x00, w, 0x00, low, high, data @ ..] => data.len() == usize::from(*w) * (usize::from(*low) + 256 * usize::from(*high)),
+        [0x1B, 0x4A, _] => true,
+        [0x10, 0xFF, 0x10, 0x00, n] => *n <= 2,
+        _ => {
+            let known: [&[u8]; 7] = [&ENABLE, &WAKE, &STOP, &QUERY_STATE, &QUERY_MODEL, &QUERY_FIRMWARE, &QUERY_BATTERY];
+            known.contains(&cmd)
+        }
+    }
+}
+
+/// Read-only queries. Each is sent inside the activation sequence and answered with a few bytes.
 pub const QUERY_MODEL: [u8; 4] = [0x10, 0xFF, 0x20, 0xF0];
 pub const QUERY_FIRMWARE: [u8; 4] = [0x10, 0xFF, 0x20, 0xF1];
 pub const QUERY_BATTERY: [u8; 4] = [0x10, 0xFF, 0x50, 0xF1];
-/// Answers on real hardware, in a format nobody has documented yet.
-pub const QUERY_PAPER: [u8; 3] = [0x10, 0xFF, 0x40];
+/// Answered with one byte, see [`PrinterState`].
+pub const QUERY_STATE: [u8; 3] = [0x10, 0xFF, 0x40];
 
 /// A query wrapped the way the printer wants it: activation, wake-up, the query, stop.
 pub fn query_job(query: &[u8]) -> Vec<Vec<u8>> {
@@ -216,22 +185,71 @@ pub fn parse_battery(reply: &[u8]) -> Option<u8> {
     }
 }
 
-/// What a status notification on `FF03` means.
+/// The one-byte answer to [`QUERY_STATE`]: a bit per condition, 0 when all is well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// The printer accepts this many more packets.
-    Credits(u32),
-    /// Battery percentage.
-    Battery(u8),
-    /// Anything else, including the `AA 0D 0A` service frame.
-    Other,
-}
+pub struct PrinterState(pub u8);
 
-pub fn parse_status(frame: &[u8]) -> Status {
-    match frame {
-        [0x01, n] => Status::Credits(u32::from(*n)),
-        [0x02, b, 0x00] if *b <= 100 => Status::Battery(*b),
-        _ => Status::Other,
+impl PrinterState {
+    /// `None` when the answer is not one byte with a meaning (a late answer to something else, say).
+    pub fn parse(reply: &[u8]) -> Option<PrinterState> {
+        match reply {
+            [b] if b & 0x80 == 0 => Some(PrinterState(*b)),
+            _ => None,
+        }
+    }
+
+    pub fn printing(self) -> bool {
+        self.0 & 0x01 != 0
+    }
+
+    pub fn lid_open(self) -> bool {
+        self.0 & 0x02 != 0
+    }
+
+    pub fn out_of_paper(self) -> bool {
+        self.0 & 0x04 != 0
+    }
+
+    pub fn battery_low(self) -> bool {
+        self.0 & 0x08 != 0
+    }
+
+    pub fn too_hot(self) -> bool {
+        self.0 & 0x50 != 0
+    }
+
+    pub fn charging(self) -> bool {
+        self.0 & 0x20 != 0
+    }
+
+    /// Why the printer cannot print now, if it cannot.
+    pub fn trouble(self) -> Option<&'static str> {
+        if self.lid_open() {
+            Some("The printer's lid is open: close it and try again.")
+        } else if self.out_of_paper() {
+            Some("The printer is out of paper.")
+        } else if self.too_hot() {
+            Some("The printer is too hot: give it a few minutes to cool down.")
+        } else {
+            None
+        }
+    }
+
+    /// The state in a word or two.
+    pub fn summary(self) -> &'static str {
+        if self.lid_open() {
+            "lid open"
+        } else if self.out_of_paper() {
+            "no paper"
+        } else if self.too_hot() {
+            "too hot"
+        } else if self.battery_low() {
+            "low battery"
+        } else if self.charging() {
+            "charging"
+        } else {
+            "ready"
+        }
     }
 }
 
@@ -244,7 +262,8 @@ mod tests {
         let cmds = job(&Bitmap::blank(10), Density::Medium);
         assert_eq!(cmds[0], [0x10, 0xFF, 0xF1, 0x03]);
         assert_eq!(cmds[1], [0u8; 12], "the wake-up is its own write");
-        assert_eq!(cmds[3], [0x10, 0xFF, 0x10, 0x00, 0x01]);
+        assert_eq!(cmds[2], [0x10, 0xFF, 0x10, 0x00, 0x01]);
+        assert!(!cmds.iter().any(|c| c.as_slice() == [0x1B, 0x40]), "the job proven over USB has no reset");
         assert_eq!(cmds[cmds.len() - 2], [0x1B, 0x4A, TEAR_OFF_DOTS]);
         assert_eq!(cmds[cmds.len() - 1], [0x10, 0xFF, 0xF1, 0x45]);
     }
@@ -255,7 +274,7 @@ mod tests {
         assert!(!tight.iter().any(|c| c.as_slice() == [0x1B, 0x4A, TEAR_OFF_DOTS]));
         assert_eq!(tight.last().unwrap().as_slice(), [0x10, 0xFF, 0xF1, 0x45]);
         let feed = feed_only(TEAR_OFF_DOTS);
-        assert_eq!(feed[3], [0x1B, 0x4A, TEAR_OFF_DOTS]);
+        assert_eq!(feed[2], [0x1B, 0x4A, TEAR_OFF_DOTS]);
         assert_eq!(feed[0], [0x10, 0xFF, 0xF1, 0x03], "even a feed needs the activation");
     }
 
@@ -294,23 +313,64 @@ mod tests {
     }
 
     #[test]
-    fn status_frames_are_told_apart() {
-        assert_eq!(parse_status(&[0x01, 0x04]), Status::Credits(4));
-        assert_eq!(parse_status(&[0x02, 0x64, 0x00]), Status::Battery(100));
-        assert_eq!(parse_status(&[0xAA, 0x0D, 0x0A]), Status::Other);
+    fn the_job_is_exactly_the_one_proven_on_paper() {
+        // What `usb_teste.py` sent, with the "Light" darkness.
+        let mut b = Bitmap::blank(30);
+        b.set(0, 0);
+        b.set(383, 29);
+        let mut expected = vec![vec![0x10, 0xFF, 0xF1, 0x03], vec![0; 12], vec![0x10, 0xFF, 0x10, 0x00, 0x00]];
+        for (y, n) in [(0usize, 24usize), (24, 6)] {
+            let mut band = vec![0x1D, 0x76, 0x30, 0x00, 0x30, 0x00, n as u8, 0x00];
+            band.extend_from_slice(&b.data[y * 48..(y + n) * 48]);
+            expected.push(band);
+        }
+        expected.push(vec![0x1B, 0x4A, 0x50]);
+        expected.push(vec![0x10, 0xFF, 0xF1, 0x45]);
+        assert_eq!(job(&b, Density::Light), expected);
     }
 
     #[test]
-    fn printer_names_map_to_different_kinds() {
-        assert_eq!(kind_of("Mini Pocket Printer_BLE"), Some(Kind::Pocket));
-        assert_eq!(kind_of("ML Printer_BLE"), Some(Kind::Label));
-        assert_ne!(kind_of("Mini Pocket Printer_BLE"), kind_of("ML Printer_BLE"));
+    fn every_state_bit_is_read() {
+        let s = |b: u8| PrinterState::parse(&[b]).unwrap();
+        assert_eq!((s(0).trouble(), s(0).printing(), s(0).summary()), (None, false, "ready"));
+        assert!(s(0x01).printing() && s(0x01).trouble().is_none());
+        assert!(s(0x02).lid_open() && s(0x02).trouble().unwrap().contains("lid"));
+        assert!(s(0x04).out_of_paper() && s(0x04).trouble().unwrap().contains("paper"));
+        assert!(s(0x08).battery_low() && s(0x08).trouble().is_none());
+        assert!(s(0x10).too_hot() && s(0x40).too_hot() && s(0x10).trouble().unwrap().contains("hot"));
+        assert!(s(0x20).charging() && s(0x20).trouble().is_none());
+        assert!(!s(0x20).printing() && !s(0x20).too_hot() && !s(0x20).lid_open());
+        let junk: [&[u8]; 4] = [&[], b"OK", &[0xAA], &[0, 0]];
+        for reply in junk {
+            assert_eq!(PrinterState::parse(reply), None, "{reply:02X?}");
+        }
     }
 
     #[test]
-    fn an_unknown_printer_name_maps_to_none() {
-        assert_eq!(kind_of("Some Other Printer"), None);
-        assert_eq!(kind_of(""), None);
+    fn everything_the_app_sends_is_allowed_and_the_dangerous_commands_are_not() {
+        for density in [Density::Light, Density::Medium, Density::Dark] {
+            assert!(job(&Bitmap::blank(50), density).iter().all(|c| is_allowed(c)));
+        }
+        assert!(feed_only(80).iter().all(|c| is_allowed(c)));
+        let queries: [&[u8]; 4] = [&QUERY_MODEL, &QUERY_FIRMWARE, &QUERY_BATTERY, &QUERY_STATE];
+        for query in queries {
+            assert!(query_job(query).iter().all(|c| is_allowed(c)));
+        }
+        // Reset, firmware and power-off settings, and anything nobody has heard of.
+        let bad: [&[u8]; 9] = [
+            &[0x10, 0xFF, 0x04],
+            &[0x10, 0xFF, 0xE0],
+            &[0x10, 0xFF, 0xE0, 0x01, 0x02],
+            &[0x10, 0xFF, 0x12],
+            &[0x10, 0xFF, 0x12, 0x00, 0x05],
+            &[0x10, 0xFF, 0x10, 0x00, 0x03],
+            &[0x1B, 0x40],
+            &[],
+            &[0x1D, 0x76, 0x30, 0x00, 0x30, 0x00, 24, 0, 0xFF],
+        ];
+        for cmd in bad {
+            assert!(!is_allowed(cmd), "{cmd:02X?}");
+        }
     }
 
     #[test]
@@ -331,28 +391,6 @@ mod tests {
         assert_eq!(b.width, 112);
         assert_eq!(b.width_bytes(), 14);
         assert_eq!(b.data.len(), 240 * 14);
-    }
-
-    #[test]
-    fn a_label_job_activates_prints_bands_and_stops() {
-        let cmds = label_job(&Bitmap::blank_at(112, 240), Density::Medium);
-        assert_eq!(cmds[0], [0x10, 0xFF, 0xF1, 0x03], "activation");
-        assert_eq!(cmds[1], vec![0u8; 12], "wake-up is its own write");
-        let bands: Vec<_> = cmds.iter().filter(|c| c.starts_with(&[0x1D, 0x76, 0x30])).collect();
-        assert_eq!(bands.len(), 11, "10 content bands + 1 blank band");
-        for (i, band) in bands.iter().enumerate() {
-            assert_eq!(&band[..8], &[0x1D, 0x76, 0x30, 0x00, 14, 0x00, 24, 0], "band {i} header");
-            assert_eq!(band.len(), 8 + 24 * 14, "band {i} length");
-            if i == 10 {
-                assert!(band[8..].iter().all(|b| *b == 0), "trailing band is blank");
-            }
-        }
-        assert_eq!(cmds[cmds.len() - 3], [0x10, 0x0C]);
-        assert_eq!(cmds[cmds.len() - 2], [0x1B, 0x4A, 0x28]);
-        assert_eq!(cmds[cmds.len() - 1], [0x10, 0xFF, 0xF1, 0x45], "stop is last");
-        assert!(!cmds.iter().any(|c| c.starts_with(&[0x10, 0xFF, 0x10, 0x00])), "no density command");
-        // activation + wake + 11 bands + tail(2) + stop
-        assert_eq!(cmds.len(), 2 + 11 + 2 + 1);
     }
 
     #[test]

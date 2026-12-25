@@ -85,19 +85,19 @@ impl Os {
 
 /// The config folder from the pieces that decide it, so every system's layout is testable anywhere:
 ///
-/// * Windows: `%APPDATA%\TronicPrinter` (unchanged since the first release).
-/// * macOS: `~/Library/Application Support/TronicPrinter`.
-/// * Linux and others: `$XDG_CONFIG_HOME/tronic-printer` (only if absolute, as the spec says),
-///   else `~/.config/tronic-printer`.
+/// * Windows: `%APPDATA%\TronicPrinterUSB` (the original app has `TronicPrinter`).
+/// * macOS: `~/Library/Application Support/TronicPrinterUSB`.
+/// * Linux and others: `$XDG_CONFIG_HOME/tronic-printer-usb` (only if absolute, as the spec says),
+///   else `~/.config/tronic-printer-usb`.
 pub fn config_dir_for(os: Os, appdata: Option<&OsStr>, xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let set = |v: Option<&OsStr>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
     match os {
-        Os::Windows => set(appdata).map(|d| d.join("TronicPrinter")),
-        Os::MacOs => set(home).map(|h| h.join("Library").join("Application Support").join("TronicPrinter")),
+        Os::Windows => set(appdata).map(|d| d.join("TronicPrinterUSB")),
+        Os::MacOs => set(home).map(|h| h.join("Library").join("Application Support").join("TronicPrinterUSB")),
         Os::Other => set(xdg_config_home)
             .filter(|d| d.is_absolute())
             .or_else(|| set(home).map(|h| h.join(".config")))
-            .map(|d| d.join("tronic-printer")),
+            .map(|d| d.join("tronic-printer-usb")),
     }
 }
 
@@ -671,15 +671,15 @@ mod tests {
     fn the_config_folder_follows_each_systems_convention() {
         let o = |s: &'static str| Some(OsStr::new(s));
         // Windows keeps the path it always had.
-        assert_eq!(config_dir_for(Os::Windows, o("AppData"), o("/ignored"), o("/ignored")), Some(PathBuf::from("AppData").join("TronicPrinter")));
+        assert_eq!(config_dir_for(Os::Windows, o("AppData"), o("/ignored"), o("/ignored")), Some(PathBuf::from("AppData").join("TronicPrinterUSB")));
         assert_eq!(config_dir_for(Os::Windows, None, None, o("home")), None);
-        assert_eq!(config_dir_for(Os::MacOs, None, None, o("/Users/me")), Some(PathBuf::from("/Users/me/Library/Application Support/TronicPrinter")));
+        assert_eq!(config_dir_for(Os::MacOs, None, None, o("/Users/me")), Some(PathBuf::from("/Users/me/Library/Application Support/TronicPrinterUSB")));
         assert_eq!(config_dir_for(Os::MacOs, None, None, None), None);
         let abs = if cfg!(windows) { r"C:\xdg" } else { "/xdg" };
-        assert_eq!(config_dir_for(Os::Other, None, o(abs), o("/home/me")), Some(PathBuf::from(abs).join("tronic-printer")));
-        assert_eq!(config_dir_for(Os::Other, None, None, o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer")));
-        assert_eq!(config_dir_for(Os::Other, None, o(""), o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer")), "empty is unset");
-        assert_eq!(config_dir_for(Os::Other, None, o("relative"), o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer")), "relative is ignored");
+        assert_eq!(config_dir_for(Os::Other, None, o(abs), o("/home/me")), Some(PathBuf::from(abs).join("tronic-printer-usb")));
+        assert_eq!(config_dir_for(Os::Other, None, None, o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer-usb")));
+        assert_eq!(config_dir_for(Os::Other, None, o(""), o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer-usb")), "empty is unset");
+        assert_eq!(config_dir_for(Os::Other, None, o("relative"), o("/home/me")), Some(PathBuf::from("/home/me/.config/tronic-printer-usb")), "relative is ignored");
         assert_eq!(config_dir_for(Os::Other, None, None, None), None);
     }
 
@@ -688,7 +688,7 @@ mod tests {
         // Every CI machine and desktop has HOME or APPDATA set.
         let p = path().expect("a config folder");
         assert!(p.ends_with("settings.txt"));
-        assert!(p.parent().unwrap().ends_with(if cfg!(windows) || cfg!(target_os = "macos") { "TronicPrinter" } else { "tronic-printer" }));
+        assert!(p.parent().unwrap().ends_with(if cfg!(windows) || cfg!(target_os = "macos") { "TronicPrinterUSB" } else { "tronic-printer-usb" }));
     }
 
     fn sample_preset(name: &str) -> TicketPreset {

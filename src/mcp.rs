@@ -1,19 +1,20 @@
 //! The MCP (Model Context Protocol) side of `tronic-mcp`: JSON-RPC over lines of text. An
 //! assistant lists the tools, calls one, and this turns the call into a print job for the
-//! running Tronic Printer app. Everything here is pure: the job is handed to a `call` function,
+//! running Tronic Printer USB app. Everything here is pure: the job is handed to a `call` function,
 //! so the whole protocol is tested without a printer.
 
 use serde_json::{Value, json};
 
-use crate::jobspec::{is_reserved, Job, THEMES};
+use crate::jobspec::{is_reserved, Job, ParagraphSpec, QrSpec, FONTS, THEMES};
+use crate::mcp_setup::SERVER_NAME;
 
 /// The MCP revision answered when the client does not ask for one we know.
 pub const PROTOCOL: &str = "2024-11-05";
 const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Prints on a 58 mm thermal roll: the head prints 48 mm of it (384 dots), black and white, paper costs money. \
-Prefer short tickets. print_text for text, print_code for a QR code or barcode, print_image for a picture file on this PC, \
-printer_status to check the printer is connected before printing. The Tronic Printer app must be open and connected.";
+Prefer short tickets. print_text for text (its paragraphs mix fonts and sizes on one label, its qr joins a QR code to it), print_code for a QR code or barcode, print_image for a picture file on this PC, \
+printer_status to check the printer is detected before printing. The Tronic Printer USB app must be open, the printer on its USB cable and switched on.";
 
 fn reply(id: Option<Value>, result: Value) -> Option<String> {
     let id = id?;
@@ -34,15 +35,45 @@ pub fn tools() -> Value {
     let copies = json!({ "type": "integer", "minimum": 1, "maximum": 5, "description": "How many copies (default 1)." });
     let force = json!({ "type": "boolean", "description": "Allow more than 100 cm of paper for one ticket." });
     let space_after = json!({ "type": "number", "minimum": 0, "maximum": 50, "description": "Blank paper to leave below the print, in millimetres (8 dots each), for any kind of print. Default 0; more than 50 is cut to 50." });
+    let size = json!({ "type": ["number", "string"], "description": "Letter size in points, 5 to 96, or small, medium (default, about 11 points), large, xl." });
+    let align = json!({ "type": "string", "enum": ["left", "center", "right"] });
+    let qr = json!({
+        "type": "object",
+        "description": "A QR code to join to the print, on the same label. It is always printed large enough to scan: too much data for the size is refused.",
+        "properties": {
+            "type": { "type": "string", "enum": ["text", "link", "wifi"], "description": "Default text. link adds https:// when it is missing. wifi makes a code that joins a network, from ssid, password and security." },
+            "data": { "type": "string", "description": "The text or the link. At most about 84 characters for small, 213 for medium, 504 for large (fewer with accents)." },
+            "ssid": { "type": "string", "description": "wifi: the name of the network." },
+            "password": { "type": "string", "description": "wifi: its password, in clear." },
+            "security": { "type": "string", "enum": ["wpa", "wep", "open"], "description": "wifi: default wpa, or open with no password." },
+            "hidden": { "type": "boolean", "description": "wifi: the network does not announce its name." },
+            "position": { "type": "string", "enum": ["below", "above", "left", "right"], "description": "Default below. left and right only work beside paragraphs or plain text, not with a theme, a picture or a barcode." },
+            "size": { "type": "string", "enum": ["small", "medium", "large"], "description": "At most 17, 25 (default) or 36 mm across, white border included." },
+            "align": { "type": "string", "enum": ["left", "center", "right"], "description": "For a code above or below. Default center." },
+            "caption": { "type": "string", "description": "A line printed under the code." }
+        }
+    });
     json!([
         {
             "name": "print_text",
             "description": "Print text on the thermal printer. Long text wraps to the 48 mm printable width (the roll is 58 mm); about 30 characters fit on a line at the default size. space_after_mm leaves blank paper below it.",
-            "inputSchema": { "type": "object", "required": ["text"], "properties": {
-                "text": { "type": "string", "description": "The text to print. New lines are kept." },
-                "font": { "type": "string", "enum": ["sans", "bold", "mono", "serif", "script"], "description": "Default sans. Use mono for tables or code." },
-                "size": { "type": "string", "enum": ["small", "medium", "large", "xl"], "description": "Default medium." },
-                "align": { "type": "string", "enum": ["left", "center", "right"] },
+            "inputSchema": { "type": "object", "properties": {
+                "text": { "type": "string", "description": "The text to print, all in one look. New lines are kept. Required unless there are paragraphs or a qr." },
+                "paragraphs": {
+                    "type": "array", "minItems": 1, "maxItems": 40,
+                    "description": "Instead of text: paragraphs that each have their own look, like in a word processor. Not with a theme. Neighbours with invert make one black band. A word too long for the line shrinks its paragraph, to half the size at most.",
+                    "items": { "type": "object", "required": ["text"], "properties": {
+                        "text": { "type": "string", "description": "New lines are kept; empty leaves a blank line." },
+                        "font": { "type": "string", "enum": FONTS, "description": "Default sans." },
+                        "size": size.clone(),
+                        "align": align.clone(),
+                        "bold": { "type": "boolean" },
+                        "invert": { "type": "boolean", "description": "White on a black band." } } }
+                },
+                "qr": qr.clone(),
+                "font": { "type": "string", "enum": FONTS, "description": "Default sans. Use mono for tables or code." },
+                "size": size,
+                "align": align,
                 "invert": { "type": "boolean", "description": "White text on a black background." },
                 "theme": { "type": "string", "description": format!("Dress the text as a document instead of plain text (font, size and align are then ignored). The text is the main content; some themes read it line by line (receipt: 'Coffee 2.50'). Built-in themes ({}), with their optional fields: {}. The user may have added more as files in the app's themes folder: an unknown id is answered with the full list.", theme_ids.join(", "), theme_help()) },
                 "fields": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional extras for the theme, by key, for example {\"store\": \"FRESH MART\"} for receipt. Left out, each has a sensible default." },
@@ -56,6 +87,7 @@ pub fn tools() -> Value {
                 "type": { "type": "string", "enum": ["qr", "code128", "code39", "ean13"], "description": "Default qr." },
                 "error_correction": { "type": "string", "enum": ["L", "M", "Q", "H"], "description": "QR only. Default M." },
                 "caption": { "type": "boolean", "description": "Print the text under the code (default true)." },
+                "qr": qr.clone(),
                 "space_after_mm": space_after.clone(), "copies": copies, "force": force } }
         },
         {
@@ -69,12 +101,13 @@ pub fn tools() -> Value {
                 "invert": { "type": "boolean" },
                 "rotate": { "type": "integer", "enum": [0, 90, 180, 270], "description": "Degrees clockwise." },
                 "flip": { "type": "boolean", "description": "Mirror left to right." },
+                "qr": qr,
                 "space_before_mm": { "type": "number", "minimum": 0, "maximum": 50, "description": "Blank paper to leave above the picture, in millimetres (8 dots each). Default 0; more than 50 is cut to 50." },
                 "space_after_mm": space_after.clone(), "copies": copies, "force": force } }
         },
         {
             "name": "printer_status",
-            "description": "Whether the Tronic Printer app is running and connected to the printer, its battery, model and whether it is busy.",
+            "description": "How the printer is doing. state=waiting: no printer on the USB cable (hint says how to wake it; prints are refused, not kept for later). state=detected: ready. state=printing: busy, with progress. state=error: the last print did not work out, with the reason. Also its battery and model. A print tool answers as soon as the job starts, so ask here to know how it ended.",
             "inputSchema": { "type": "object", "properties": {} }
         }
     ])
@@ -88,6 +121,46 @@ fn text_arg(args: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// A text of a nested object, or an empty string when it is not there.
+fn said(args: &Value, key: &str) -> String {
+    text_arg(args, key).unwrap_or_default()
+}
+
+fn paragraphs_arg(args: &Value) -> Result<Vec<ParagraphSpec>, String> {
+    let list = match args.get("paragraphs") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => return Err("'paragraphs' must be a list".into()),
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let text = text_arg(p, "text").ok_or_else(|| format!("paragraph {} has no 'text'", i + 1))?;
+            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true" })
+        })
+        .collect()
+}
+
+fn qr_arg(args: &Value) -> Result<Option<QrSpec>, String> {
+    let q = match args.get("qr") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(q) if q.is_object() => q,
+        Some(_) => return Err("'qr' must be an object, for example {\"type\": \"link\", \"data\": \"example.com\"}".into()),
+    };
+    Ok(Some(QrSpec {
+        kind: said(q, "type"),
+        data: said(q, "data"),
+        ssid: said(q, "ssid"),
+        password: said(q, "password"),
+        security: said(q, "security"),
+        hidden: said(q, "hidden") == "true",
+        position: said(q, "position"),
+        size: said(q, "size"),
+        align: said(q, "align"),
+        caption: said(q, "caption"),
+    }))
+}
+
 /// The job (and whether `force` was asked) for a tool call, or why the call is wrong.
 pub fn job_for(tool: &str, args: &Value) -> Result<(Job, bool), String> {
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
@@ -98,6 +171,10 @@ pub fn job_for(tool: &str, args: &Value) -> Result<(Job, bool), String> {
         "printer_status" => return Ok((Job::new("status"), false)),
         other => return Err(format!("unknown tool '{other}'")),
     };
+    let paragraphs = if tool == "print_text" { paragraphs_arg(args)? } else { Vec::new() };
+    let qr = qr_arg(args)?;
+    // Paragraphs or a code are enough for a label; a barcode or a picture still needs its own.
+    let required = required && (tool != "print_text" || (paragraphs.is_empty() && qr.is_none()));
     let body = text_arg(args, body_key);
     match body {
         Some(b) if !b.trim().is_empty() => job = job.body(b),
@@ -108,6 +185,12 @@ pub fn job_for(tool: &str, args: &Value) -> Result<(Job, bool), String> {
         if let Some(v) = text_arg(args, key) {
             job = job.param(key, v);
         }
+    }
+    for p in &paragraphs {
+        job = job.paragraph(p);
+    }
+    if let Some(qr) = &qr {
+        job = job.qr_code(qr);
     }
     if tool == "print_text" {
         if let Some(Value::Object(fields)) = args.get("fields") {
@@ -152,7 +235,7 @@ pub fn handle_line(line: &str, call: &mut dyn FnMut(&Job, bool) -> Result<String
                 json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "tronic-printer", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS
                 }),
             )
@@ -192,7 +275,7 @@ mod tests {
     fn run_with(line: &str, seen: &mut Vec<(Job, bool)>) -> Option<Value> {
         let mut call = |job: &Job, force: bool| {
             seen.push((job.clone(), force));
-            if job.kind == JobKind::Status { Ok("connected=true battery=87%".to_string()) } else { Ok("printing 1 × 3.2 cm".to_string()) }
+            if job.kind == JobKind::Status { Ok("state=detected connected=true battery=87%".to_string()) } else { Ok("printing 1 × 3.2 cm".to_string()) }
         };
         handle_line(line, &mut call).map(|s| serde_json::from_str(&s).unwrap())
     }
@@ -202,7 +285,7 @@ mod tests {
         let r = run(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
         assert_eq!(r["id"], 1);
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(r["result"]["serverInfo"]["name"], "tronic-printer");
+        assert_eq!(r["result"]["serverInfo"]["name"], "tronic-printer-usb");
         assert!(r["result"]["capabilities"]["tools"].is_object());
         let r = run(r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#).unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL);
@@ -252,6 +335,32 @@ mod tests {
     }
 
     #[test]
+    fn paragraphs_and_a_code_become_settings_of_the_job() {
+        let args = json!({
+            "paragraphs": [{ "text": "HELLO\nWORLD", "font": "impact", "size": 24, "invert": true }, { "text": "Ana", "size": 10.5, "bold": true }],
+            "qr": { "type": "wifi", "ssid": "Home", "password": "a\\b;c", "position": "right" }
+        });
+        let (job, _) = job_for("print_text", &args).unwrap();
+        let back = Job::parse(&job.encode()).unwrap();
+        let list = back.paragraphs();
+        assert_eq!((list.len(), list[0].text.as_str(), list[0].size.as_str(), list[0].invert), (2, "HELLO\nWORLD", "24", true));
+        assert_eq!((list[1].size.as_str(), list[1].bold, list[1].invert), ("10.5", true, false));
+        let qr = back.qr().unwrap();
+        assert_eq!((qr.kind.as_str(), qr.password.as_str(), qr.position.as_str()), ("wifi", "a\\b;c", "right"));
+        assert!(job_for("print_image", &json!({ "path": "p.png", "qr": { "data": "x" } })).unwrap().0.qr().is_some());
+        for (args, says) in [
+            (json!({ "paragraphs": [] }), "'text' is required"),
+            (json!({ "paragraphs": "x" }), "must be a list"),
+            (json!({ "paragraphs": [{ "font": "sans" }] }), "paragraph 1 has no 'text'"),
+            (json!({ "qr": "example.com" }), "must be an object"),
+        ] {
+            let e = job_for("print_text", &args).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        }
+        assert!(job_for("print_code", &json!({ "qr": { "data": "x" } })).is_err(), "a barcode still needs its text");
+    }
+
+    #[test]
     fn image_and_code_calls_map_their_own_arguments() {
         let (job, _) = job_for("print_image", &json!({ "path": r"C:\pics\dog.png", "look": "meme", "brightness": 0.25, "rotate": 90 })).unwrap();
         assert_eq!((job.kind.id(), job.body.as_str(), job.get("look")), ("image", r"C:\pics\dog.png", Some("meme")));
@@ -289,7 +398,7 @@ mod tests {
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("'text' is required"));
         let r = run(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"print_hologram","arguments":{}}}"#).unwrap();
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("unknown tool"));
-        let mut call = |_: &Job, _: bool| Err::<String, String>("the Tronic Printer app is not running: open it and press Connect".to_string());
+        let mut call = |_: &Job, _: bool| Err::<String, String>("the Tronic Printer USB app is not running: open it and try again".to_string());
         let out = handle_line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"printer_status"}}"#, &mut call).unwrap();
         let r: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(r["result"]["isError"], true);

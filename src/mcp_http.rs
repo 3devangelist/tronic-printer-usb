@@ -9,13 +9,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use rune::Waker;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Notify, oneshot};
 
-use crate::ipc::IpcMsg;
+use crate::ipc::{self, IpcMsg};
 use crate::jobspec::Job;
 use crate::mcp;
 
@@ -130,12 +132,21 @@ async fn serve(tx: Sender<IpcMsg>, waker: Waker) {
     }
 }
 
-/// Run a job in the app (on the UI side) and wait for its one-line `OK …` / `ERR …` answer.
-fn ask_app(tx: &Sender<IpcMsg>, waker: &Waker, job: &Job, force: bool) -> Result<String, String> {
-    let (reply, answer) = oneshot::channel();
+/// Run a job in the app (on the UI side) and wait for its one-line `OK …` / `ERR …` answer. Waits
+/// [`ipc::ANSWER_WAIT`] at most: `answer` is then dropped, which tells the app not to print it.
+fn ask_app(tx: &Sender<IpcMsg>, waker: &Waker, job: &Job, force: bool, wait: Duration) -> Result<String, String> {
+    let (reply, mut answer) = oneshot::channel();
     tx.send(IpcMsg::Job { job: job.clone(), force, reply }).map_err(|_| "the app closed".to_string())?;
     waker();
-    let line = answer.blocking_recv().map_err(|_| "the app closed".to_string())?;
+    let until = Instant::now() + wait;
+    let line = loop {
+        match answer.try_recv() {
+            Ok(line) => break line,
+            Err(TryRecvError::Closed) => return Err("the app closed".into()),
+            Err(TryRecvError::Empty) if Instant::now() >= until => return Err(ipc::NO_ANSWER.into()),
+            Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
     match line.trim().strip_prefix("OK") {
         Some(info) => Ok(info.trim().to_string()),
         None => Err(line.trim().trim_start_matches("ERR").trim().to_string()),
@@ -204,7 +215,7 @@ async fn handle(mut stream: tokio::net::TcpStream, tx: Sender<IpcMsg>, waker: Wa
 
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let resp = tokio::task::spawn_blocking(move || {
-        let mut call = |job: &Job, force: bool| ask_app(&tx, &waker, job, force);
+        let mut call = |job: &Job, force: bool| ask_app(&tx, &waker, job, force, ipc::ANSWER_WAIT);
         route(&method, &path, host.as_deref(), origin.as_deref(), &body, &mut call)
     })
     .await
@@ -222,7 +233,7 @@ mod tests {
         route("POST", "/mcp", host, origin, body, &mut call)
     }
 
-    const LOCAL: Option<&str> = Some("127.0.0.1:7391");
+    const LOCAL: Option<&str> = Some("127.0.0.1:7392");
 
     #[test]
     fn a_tool_call_over_http_prints_and_answers_in_json() {
@@ -231,7 +242,7 @@ mod tests {
         let v: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(v["result"]["content"][0]["text"], "printed a text");
         let r = post(LOCAL, None, r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#);
-        assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap()["result"]["serverInfo"]["name"], "tronic-printer");
+        assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap()["result"]["serverInfo"]["name"], "tronic-printer-usb");
     }
 
     #[test]
@@ -248,9 +259,9 @@ mod tests {
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         assert_eq!(post(LOCAL, Some("https://evil.example"), body).status, 403);
         assert_eq!(post(LOCAL, Some("null"), body).status, 403);
-        assert_eq!(post(Some("rebind.evil.example:7391"), None, body).status, 403);
+        assert_eq!(post(Some("rebind.evil.example:7392"), None, body).status, 403);
         assert_eq!(post(LOCAL, Some("http://localhost:3000"), body).status, 200, "a page served locally is fine");
-        assert_eq!(post(Some("[::1]:7391"), None, body).status, 200);
+        assert_eq!(post(Some("[::1]:7392"), None, body).status, 200);
         assert_eq!(post(None, None, body).status, 200, "HTTP/1.0 clients may send no Host");
     }
 
@@ -261,6 +272,16 @@ mod tests {
         assert_eq!((get.status, get.allow_post), (405, true));
         assert_eq!(route("POST", "/other", LOCAL, None, "{}", &mut call).status, 404);
         assert_eq!(route("POST", "/mcp?x=1", LOCAL, None, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, &mut call).status, 200);
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_is_an_error_and_the_job_is_let_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker: Waker = std::sync::Arc::new(|| {});
+        let answer = ask_app(&tx, &waker, &Job::new("text").body("hi"), false, Duration::from_millis(30));
+        assert_eq!(answer, Err(ipc::NO_ANSWER.to_string()));
+        let IpcMsg::Job { reply, .. } = rx.recv().unwrap() else { panic!("not a job") };
+        assert!(reply.is_closed(), "the app can see that nobody is waiting");
     }
 
     #[test]

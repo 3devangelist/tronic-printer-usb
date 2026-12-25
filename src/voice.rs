@@ -2,19 +2,25 @@
 //! seed, so it can be tested and never scatters through the UI.
 
 use crate::app::Mode;
-use crate::protocol;
 
 fn pick<'a>(lines: &'a [&'a str], seed: u64) -> &'a str {
     lines[(seed % lines.len() as u64) as usize]
 }
 
+/// The indicator while no printer is on the cable.
 pub fn offline() -> &'static str {
-    "Not connected"
+    "Waiting for the printer"
 }
 
-pub fn connecting(seed: u64) -> &'static str {
-    pick(&["Sniffing for the printer…", "Whispering to Bluetooth…", "Is it on? Is it the right one?", "Waving at the printer…"], seed)
-}
+/// The indicator when the printer is there.
+pub const DETECTED: &str = "Tronic detected";
+
+/// The indicator when the printer is there but the last print did not work out.
+pub const TROUBLE: &str = "Something needs attention";
+
+/// How to make the printer show up, said next to the grey indicator. The green light is what
+/// confuses people: plugged in and full is not the same as switched on.
+pub const WAITING_HINT: &str = "Plug in the USB cable, then hold the printer's button for about 3 seconds. A steady green light can just mean the battery is full.";
 
 /// What the printer is up to, by how far along the job is (0 to 1).
 pub fn printing(progress: f32) -> &'static str {
@@ -30,28 +36,9 @@ pub fn done(seed: u64) -> &'static str {
     pick(&["Fresh off the press.", "Hot paper, cold take.", "Printed. Rip it dramatically.", "Another one for the fridge."], seed)
 }
 
-/// Why a print is refused: the picked printer is a Label, whose protocol this app does not know.
-pub fn label_unprintable() -> &'static str {
-    "That is a label printer; this app does not know its protocol yet."
-}
-
-/// What to do instead on a label printer: it only prints pictures, one per label.
-pub fn label_pictures_only() -> &'static str {
-    "Labels print pictures: open Image and choose one."
-}
-
-/// Why the Print key is greyed out, and where the fix lives: press the connection pill in the
-/// footer, which opens the printer panel and scans.
+/// Why the Print key is greyed out, and what to do about it.
 pub fn no_printer() -> &'static str {
-    "No printer connected — press the pill to find one."
-}
-
-/// What kind of Tronic device the name says we are on, for the tooltip.
-pub fn device_kind(kind: protocol::Kind) -> &'static str {
-    match kind {
-        protocol::Kind::Pocket => "pocket printer",
-        protocol::Kind::Label => "label printer",
-    }
+    "No printer detected: plug it in and hold its button."
 }
 
 /// The dry line under the wordmark, rotated every minute. Short enough for the header.
@@ -63,7 +50,7 @@ const TAGLINES: [&str; 12] = [
     "Paper thin, opinion thick.",
     "Print first, regret later.",
     "Receipts for the soul.",
-    "Bluetooth, but make it cosy.",
+    "One cable, zero pairing.",
     "The only printer you can pet.",
     "Warm, loud, occasionally jammed.",
     "No cloud. Just paper.",
@@ -79,9 +66,7 @@ pub fn tagline(seed: u64) -> &'static str {
 pub enum Mood {
     /// No printer: sleepy, a little lost.
     Asleep,
-    /// Looking for the printer.
-    Curious,
-    /// Connected.
+    /// Detected on the cable.
     Happy,
 }
 
@@ -127,11 +112,10 @@ const GHOST_TERMINAL: [&str; 6] = [
 const GHOST_ASLEEP: [&str; 5] = [
     "I can't find my printer body.",
     "Is the printer on? Blink twice.",
-    "Bluetooth is playing hide and seek.",
+    "Hold its button. I'll wait.",
     "Zzz… wake the printer?",
     "Lonely without a printer.",
 ];
-const GHOST_CURIOUS: [&str; 4] = ["Sniffing for the printer…", "Waving at the printer…", "Hold on, saying hi to Bluetooth…", "I think I hear it breathing…"];
 
 /// What the ghost paper says when there is nothing to print yet: a line for the tab, mixed with
 /// some for how the printer is doing. The same seed says the same thing.
@@ -144,7 +128,6 @@ pub fn ghost(mode: Mode, mood: Mood, seed: u64) -> &'static str {
     };
     match mood {
         Mood::Asleep => pool.extend(GHOST_ASLEEP),
-        Mood::Curious => pool.extend(GHOST_CURIOUS),
         Mood::Happy => {}
     }
     pool[(seed % pool.len() as u64) as usize]
@@ -166,13 +149,16 @@ pub fn mode_hint(mode: Mode) -> &'static str {
 /// under it, so the joke never hides what went wrong.
 pub fn error_headline(raw: &str) -> Option<&'static str> {
     let r = raw.to_lowercase();
-    let table: [(&str, &str); 7] = [
-        ("not found", "The printer ghosted us."),
-        ("bluetooth is not available", "Bluetooth took the day off."),
-        ("connection failed", "Bluetooth said no."),
-        ("disconnected", "The printer wandered off."),
-        ("no credits", "The printer stopped listening."),
-        ("not connected", "Nobody home."),
+    let table: [(&str, &str); 10] = [
+        ("not detected", "Nobody home."),
+        ("went away", "The printer wandered off."),
+        ("lid is open", "The printer has its mouth open."),
+        ("out of paper", "The printer is hungry."),
+        ("too hot", "The printer needs a breather."),
+        ("does not answer", "The printer ghosted us."),
+        ("stopped taking data", "The printer stopped listening."),
+        ("another program", "Someone else has the printer."),
+        ("did not say it finished", "The printer left us hanging."),
         ("busy", "One at a time, please."),
     ];
     table.iter().find(|(needle, _)| r.contains(needle)).map(|(_, headline)| *headline)
@@ -193,21 +179,23 @@ pub fn error_talk(error: &str) -> &'static str {
 /// never a shrug; the banner has the detail.
 const ERROR_TALK_FALLBACK: &str = "Something broke. It wasn't me.";
 
-const ERROR_TALK: [(&str, &str); 23] = [
-    // The link: the scan, the worker, the handful of ways Bluetooth says no.
-    // A refused radio in `--review`: the real reason names the mode, so say it honestly here too.
-    ("review mode", "Review mode keeps my paws off Bluetooth."),
-    ("not found", "The printer ghosted me. Again."),
-    ("not available", "Bluetooth took the day off again."),
-    ("not running", "Bluetooth took the day off again."),
-    ("adapter", "Bluetooth took the day off again."),
-    ("connection failed", "Bluetooth said no. Not my fault."),
-    ("disconnect", "The printer wandered off again."),
-    ("no credits", "The printer stopped listening to me."),
-    ("not connected", "Nobody home. Press Connect."),
+const ERROR_TALK: [(&str, &str); 26] = [
+    // The printer and its cable: the worker's own reasons.
+    // A refused printer in `--review`: the real reason names the mode, so say it honestly here too.
+    ("review mode", "Review mode keeps my paws off the printer."),
+    ("not detected", "Nobody home. Plug me in, hold the button."),
+    ("not supported on this system", "I can't do USB on this system yet."),
+    ("went away", "The printer wandered off again."),
+    ("lid is open", "The lid is open. Close it for me?"),
+    ("out of paper", "Out of paper. Feed me a roll."),
+    ("too hot", "Too hot. Give me a few minutes."),
+    ("does not answer", "The printer ghosted me. Again."),
+    ("stopped taking data", "The printer stopped listening to me."),
+    ("another program", "Another program is holding the printer."),
+    ("did not say it finished", "Did it finish? Look at the paper."),
+    ("not running", "The USB side of me fell asleep."),
     ("busy", "One job at a time, please."),
-    // A picked printer whose protocol this app does not know.
-    ("label printer", "That one's a label printer. I don't speak it."),
+    ("the printer", "The printer and I had a misunderstanding."),
     // There is nothing to send yet.
     ("nothing to print", "There's nothing to print yet."),
     ("nothing to encode", "Nothing to turn into a code."),
@@ -265,10 +253,10 @@ mod tests {
     #[test]
     fn lines_depend_only_on_the_seed_and_never_panic() {
         for seed in 0..200 {
-            assert!(!connecting(seed).is_empty() && !done(seed).is_empty());
+            assert!(!done(seed).is_empty());
             assert!(!surprise(seed).text.is_empty());
         }
-        assert_eq!(connecting(7), connecting(7));
+        assert_eq!(done(7), done(7));
     }
 
     #[test]
@@ -302,9 +290,9 @@ mod tests {
 
     #[test]
     fn known_errors_get_a_headline_and_unknown_ones_do_not() {
-        assert_eq!(error_headline("Printer not found. Switch it on, close the phone app"), Some("The printer ghosted us."));
-        assert_eq!(error_headline("connection failed: timeout"), Some("Bluetooth said no."));
-        assert_eq!(error_headline("the printer stopped accepting data (no credits)"), Some("The printer stopped listening."));
+        assert_eq!(error_headline(crate::usb::NOT_THERE), Some("Nobody home."));
+        assert_eq!(error_headline("The printer went away while printing: the cable was pulled or it switched off."), Some("The printer wandered off."));
+        assert_eq!(error_headline("The printer stopped taking data."), Some("The printer stopped listening."));
         assert_eq!(error_headline("something entirely new"), None);
     }
 
@@ -312,17 +300,21 @@ mod tests {
     fn every_reason_the_app_produces_gets_its_own_line_from_tk() {
         // The real strings, as they are set in `app.rs`, `main.rs` and the workers.
         let reasons = [
-            "Review mode: printing and Bluetooth are disabled.",
-            "Printer not found. Switch it on, close the phone app, turn the phone's Bluetooth off and keep the printer close to the PC.",
-            "Bluetooth is not available: no adapter",
-            "no Bluetooth adapter found",
-            "The Bluetooth worker is not running.",
-            "connection failed: timeout",
-            "the printer disconnected",
-            "the printer stopped accepting data (no credits)",
-            "The printer is not connected: press Connect.",
+            "Review mode: printing and USB are disabled.",
+            crate::usb::NOT_THERE,
+            "Printing over USB is not supported on this system yet.",
+            "The printer went away while printing: the cable was pulled or it switched off. Look at the paper, then print again.",
+            "The printer's lid is open: close it and try again.",
+            "The printer is out of paper. The ticket may be incomplete.",
+            "The printer is too hot: give it a few minutes to cool down.",
+            "The printer is detected but does not answer: switch it off and on again.",
+            "The printer stopped taking data.",
+            "Another program is using the printer.",
+            "The printer did not say it finished: look at the paper before printing again.",
+            "The USB worker is not running.",
             "The printer is busy with another job, try again in a few seconds.",
-            "That is a label printer; this app does not know its protocol yet.",
+            "The printer is still busy with something else, try again in a few seconds.",
+            "Sending to the printer failed: the device is not ready",
             "nothing to print",
             "Nothing to print",
             "nothing to encode",
@@ -348,14 +340,14 @@ mod tests {
         assert_eq!(said, table_lines, "every line in the table is said by a real reason");
         // The one-liners differ where the reason differs, except where they share a whole sentence.
         assert_ne!(error_talk("nothing to print"), error_talk("Choose a picture."));
-        assert_eq!(error_talk("Bluetooth is not available"), error_talk("no Bluetooth adapter found"), "one Bluetooth moment, one line");
+        assert_eq!(error_talk("that theme is no longer in the themes folder"), error_talk("not valid JSON (expected value at line 1)"), "one theme trouble, one line");
     }
 
     #[test]
     fn the_review_reason_gets_an_honest_line_from_tk() {
-        let reason = "Review mode: printing and Bluetooth are disabled.";
+        let reason = "Review mode: printing and USB are disabled.";
         assert_ne!(error_talk(reason), ERROR_TALK_FALLBACK, "a refusal in --review is not a mystery");
-        assert_eq!(error_talk(reason), "Review mode keeps my paws off Bluetooth.");
+        assert_eq!(error_talk(reason), "Review mode keeps my paws off the printer.");
     }
 
     #[test]
@@ -378,7 +370,7 @@ mod tests {
     #[test]
     fn every_mode_and_mood_has_ghost_lines_and_the_seed_changes_them() {
         for m in Mode::ALL {
-            for mood in [Mood::Asleep, Mood::Curious, Mood::Happy] {
+            for mood in [Mood::Asleep, Mood::Happy] {
                 let lines: std::collections::HashSet<&str> = (0..60).map(|seed| ghost(m, mood, seed)).collect();
                 assert!(lines.len() >= 5 && lines.iter().all(|l| !l.is_empty()), "{m:?} {mood:?}");
             }
@@ -401,29 +393,26 @@ mod tests {
     }
 
     #[test]
-    fn every_device_kind_has_a_name_for_the_tooltip() {
-        assert_eq!(device_kind(protocol::Kind::Pocket), "pocket printer");
-        assert_eq!(device_kind(protocol::Kind::Label), "label printer");
-        for kind in [protocol::Kind::Pocket, protocol::Kind::Label] {
-            let name = device_kind(kind);
-            assert!(!name.is_empty());
-            assert!(!name.ends_with('.'), "a fragment, not a sentence: {name}");
-        }
-    }
-
-    #[test]
-    fn a_label_printer_points_to_pictures() {
-        let line = label_pictures_only();
-        assert!(!line.is_empty());
-        assert!(line.chars().count() <= 60, "short enough: {line}");
-        assert!(line.contains("picture"), "it says what to print: {line}");
-    }
-
-    #[test]
     fn no_printer_names_the_reason_and_the_fix() {
         let line = no_printer();
-        assert!(line.starts_with("No printer connected"), "it says why the key is greyed out: {line}");
-        assert!(line.contains("pill"), "it points at the connection pill: {line}");
+        assert!(line.starts_with("No printer detected"), "it says why the key is greyed out: {line}");
+        assert!(line.contains("button"), "it says what to do: {line}");
         assert!(!line.contains('!'), "no shouting: {line}");
+    }
+
+    #[test]
+    fn the_waiting_hint_says_the_cable_the_button_and_the_green_light() {
+        for word in ["USB cable", "button", "3 seconds", "green light"] {
+            assert!(WAITING_HINT.contains(word), "{word} is missing");
+        }
+        assert!(!WAITING_HINT.contains('!'));
+    }
+
+    #[test]
+    fn nothing_here_talks_about_bluetooth_any_more() {
+        let lines = TAGLINES.iter().chain(&GHOST_ASLEEP).copied().chain(ERROR_TALK.iter().map(|(_, l)| *l));
+        for line in lines.chain([offline(), no_printer(), DETECTED, TROUBLE, WAITING_HINT]) {
+            assert!(!line.to_lowercase().contains("bluetooth"), "{line}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! `tronic-mcp`: an MCP server (stdio) that lets an AI assistant print on the Tronic Mini Pocket
-//! Printer through the running Tronic Printer app.
+//! Printer through the running Tronic Printer USB app.
 //!
 //! ```text
 //! tronic-mcp --config      how to add it to Claude Code, Claude Desktop, Cursor and others

@@ -103,7 +103,7 @@ mod win {
         msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED
     }
 
-    /// Closing the window minimises it instead of destroying it, so the app (its Bluetooth link,
+    /// Closing the window minimises it instead of destroying it, so the app (its printer,
     /// its MCP endpoint, the tray icon) keeps running and the tray is the way back. Winit never
     /// sees the close, so its event loop does not end.
     ///
@@ -216,7 +216,7 @@ mod win {
 
     struct Search {
         /// The window's title starts with this. Only the start is fixed: the rest of the title is
-        /// the status line (`Tronic Printer · Connected · 87%`), so an exact match would only find
+        /// the status line (`Tronic Printer USB · Tronic detected · 87%`), so an exact match would only find
         /// the window while the printer is offline.
         caption: &'static str,
         pid: u32,

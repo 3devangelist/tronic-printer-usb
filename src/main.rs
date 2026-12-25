@@ -1,10 +1,9 @@
-//! Tronic Printer: print text, pictures and codes on the Lidl Tronic / Silvercrest 5890
-//! "Mini Pocket Printer" from Windows, over Bluetooth LE. UI by Rune.
+//! Tronic Printer USB: print text, pictures and codes on the Lidl Tronic / Silvercrest 5890
+//! "Mini Pocket Printer" over its USB cable. UI by Rune.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod ansi;
 mod app;
-mod ble;
 mod chrome;
 mod client;
 mod egg;
@@ -24,6 +23,7 @@ mod term;
 mod tray;
 mod ui;
 mod update;
+mod usb;
 mod version;
 mod voice;
 
@@ -35,7 +35,7 @@ use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
 
 use crate::app::{App, RightSection};
 
-const TITLE: &str = "Tronic Printer";
+const TITLE: &str = app::APP_NAME;
 
 /// The value of a `--flag value` pair in the process arguments, for the snapshot tries Rune leaves
 /// to the app (`--palette`, say). Rune's own flags are read by Rune itself.
@@ -92,9 +92,8 @@ fn setup(s: &mut App, waker: Waker) {
     let mut t = Instant::now();
     let images = ImageCache::new(waker.clone());
     s.logo = Some(images.load(&include_bytes!("../assets/logo-96.png")[..]));
-    // The printer bodies are drawn as SVGs, rasterized sharp for high-DPI screens.
+    // The printer body is drawn as an SVG, rasterized sharp for high-DPI screens.
     s.printer_art = Some(images.svg(&include_bytes!("../assets/printer.svg")[..], 600.0, 3.0));
-    s.printer_art_label = Some(images.svg(&include_bytes!("../assets/label-printer.svg")[..], 600.0, 3.0));
     s.images = Some(images);
     profile("art", t);
     t = Instant::now();
@@ -110,10 +109,8 @@ fn setup(s: &mut App, waker: Waker) {
     t = Instant::now();
     let review = std::env::args().any(|a| a == "--review");
     let headless = std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree"));
-    // `--print-label` is a QA flag that arms a real print: it has no meaning in review mode.
-    let print_label_once = std::env::args().any(|a| a == "--print-label") && !review;
     if review {
-        // Safety gate for an automated agent clicking the real window: no Bluetooth worker, no
+        // Safety gate for an automated agent clicking the real window: no USB worker, no
         // IPC/MCP server and no update check are started at all, so no thread exists that could
         // reach a printer. The saved look is still loaded so the window is the familiar one.
         s.review_mode = true;
@@ -124,7 +121,6 @@ fn setup(s: &mut App, waker: Waker) {
         s.events = None;
         s.ipc = None;
         s.update_rx = None;
-        s.auto_connect = false;
         // The watched folder would only queue pictures nothing may print.
         s.gallery.auto = false;
         // `error` is what makes the footer line and the banner name the mode: without it the
@@ -143,13 +139,11 @@ fn setup(s: &mut App, waker: Waker) {
         style::set_palette(s.palette);
     } else {
         s.ipc = Some(ipc::spawn(waker.clone()));
-        let (tx, rx) = ble::spawn(waker.clone());
-        s.cmd = Some(tx);
-        s.events = Some(rx);
-        // Snapshots render one frame and must not go scanning for Bluetooth.
-        if headless {
-            s.auto_connect = false;
-        } else {
+        // Snapshots render one frame and must not go looking for a printer.
+        if !headless {
+            let (tx, rx) = usb::spawn(waker.clone());
+            s.cmd = Some(tx);
+            s.events = Some(rx);
             // Effects follow the last choice, or Windows' "Show animations" when there is none yet.
             let saved = settings::load();
             s.fx_on = saved.effects.unwrap_or_else(chrome::animations_enabled);
@@ -179,30 +173,6 @@ fn setup(s: &mut App, waker: Waker) {
         style::set_palette(id);
     }
     profile("palette", t);
-    // QA/dev flag (`--print-label`): arm a single automatic label print once the label printer
-    // connects. Not for normal use.
-    if print_label_once {
-        scene_image(s);
-        s.preferred = Some("ML Printer_BLE".into());
-        s.preferred_kind = Some(crate::protocol::Kind::Label);
-        s.auto_connect = true;
-        s.print_label_once = true;
-        s.status = "Label test print armed".into();
-    }
-    // No printer is remembered between runs: with nothing chosen, the window opens on the printer
-    // list and scans, and nothing connects until the user picks a device. Snapshots do neither.
-    if !rune::is_headless() && s.preferred.is_none() {
-        if review {
-            // Open the same printer space as a normal run, but do not start a scan: there is no
-            // worker to answer it and no radio to scan with.
-            s.drawer_open = true;
-            s.drawer_space = app::DrawerSpace::Printer;
-            s.touch();
-        } else {
-            s.startup_chooser();
-        }
-    }
-    // The chooser and the `--print-label` arming above ran since the palette mark was taken.
     t = Instant::now();
     // The frame thread paints the palette it finds when the window appears; this covers a frame
     // that already existed while the saved palette, `TRONIC_PALETTE` or `--palette` overrode it.
@@ -243,10 +213,10 @@ fn schedule(s: &mut App, clock: f64, tx: &mut Tx, every: std::time::Duration) {
 }
 
 /// What the notification-area icon says: the window title's words, with the app's name kept apart
-/// by a dash. Offline is stated plainly, since from the tray that is the one thing worth a glance.
+/// by a dash. With no printer there it says just that, the one thing worth a glance from the tray.
 fn tray_status(s: &App) -> String {
-    if s.link == app::Link::Offline && !s.printing.is_busy() {
-        return "Offline".into();
+    if s.printer_view() == app::PrinterView::Waiting {
+        return voice::offline().into();
     }
     s.window_title().replacen(" · ", " — ", 1)
 }
@@ -260,7 +230,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         s.wake_pending = None;
     }
     let now = Instant::now();
-    let events: Vec<ble::Event> = s.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    let events: Vec<usb::Event> = s.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     let messages: Vec<ipc::IpcMsg> = s.ipc.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     let mut changed = !events.is_empty() || !messages.is_empty();
     if let Some(found) = s.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -274,7 +244,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         s.handle_ipc(m, now);
     }
     let (was_busy, was_link) = (s.printing.is_busy(), s.link.clone());
-    for again in [s.tick_connection(now), s.tick_terminal(now), s.tick_gallery(now), s.tick_custom_themes(now)].into_iter().flatten() {
+    for again in [s.tick_terminal(now), s.tick_gallery(now), s.tick_custom_themes(now)].into_iter().flatten() {
         schedule(s, clock, tx, again);
     }
     // A small picture was drawn: the view must show it, but the ticket itself did not change.
@@ -317,16 +287,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         schedule(s, clock, tx, std::time::Duration::from_secs_f64(app::GHOST_TURN - clock % app::GHOST_TURN + 0.05));
     }
-    // QA/dev: one-shot label test print once the label printer comes online.
-    if s.print_label_once && matches!(s.link, app::Link::Online(_)) {
-        s.print_label_once = false;
-        s.refresh();
-        s.print();
-        s.touch();
-        changed = true;
-    }
     // A click may have cleared `error` (the ghost bubble) or overwritten `status` on the way
-    // through a refused Connect/Print. Keep naming the mode, but leave genuine later errors alone.
+    // through a refused print. Keep naming the mode, but leave genuine later errors alone.
     s.reaffirm_review_banner();
     let title = s.window_title();
     if title != s.title_shown {
@@ -485,63 +447,16 @@ fn scene_write_wanted(s: &mut App) {
 
 fn scene_online(s: &mut App) {
     scene_text(s);
-    s.link = app::Link::Online("Mini Pocket Printer_BLE".into());
+    s.link = app::Link::Online(usb::NAME.into());
     s.battery = Some(87);
-    s.status = "Connected to Mini Pocket Printer_BLE".into();
+    s.info = usb::DeviceInfo { model: Some("A2Y".into()), firmware: Some("V1.06LY".into()), battery: Some(87), state: protocol::PrinterState::parse(&[0]) };
+    s.status = voice::DETECTED.into();
 }
 
-/// The label printer: chosen by the user, connected. Photos print on it, text does not.
-fn scene_label_online(s: &mut App) {
-    scene_text(s);
-    s.link = app::Link::Online("ML Printer_BLE".into());
-    // A real "connected to a chosen label printer" state: preferred + kind are set, so
-    // `label_online()` is true through the same check the print path uses.
-    s.preferred = Some("ML Printer_BLE".into());
-    s.preferred_kind = Some(crate::protocol::Kind::Label);
-    s.rssi = Some(-51);
-    s.battery = None;
-    s.info = crate::ble::DeviceInfo { model: Some("A2Y".into()), firmware: Some("V1.06LY".into()), ..crate::ble::DeviceInfo::default() };
-    s.status = voice::label_unprintable().into();
-    // A blank `Plain` sheet would show an empty tag: put a label theme on the stage so the
-    // snapshot shows what the label printer actually receives.
-    s.set_theme(render::Theme::LabelAddress);
-}
-
-/// The opened-on label: the food pictogram sits in its reserved square, picked in the settings
-/// drawer. The "Picture" field must not become a write box on the paper.
-fn scene_label_opened(s: &mut App) {
-    scene_label_online(s);
-    s.set_theme(render::Theme::LabelOpened);
-    s.edit_for("name").replace_text("YAOURT");
-    s.edit_for("date").replace_text("20/11/2026");
-    s.edit_for("icon").replace_text("cup-hot-fill");
-    s.refresh();
-}
-
-/// The drawer's printer space: which device will print, next to the label printer's ticket.
-fn scene_printers(s: &mut App) {
-    scene_label_online(s);
-    s.drawer_open = true;
-    s.drawer_space = app::DrawerSpace::Printer;
-}
-
-/// The drawer's print space: density, copies and paper, with the label printer connected.
+/// The right column's Print section: density, copies and paper.
 fn scene_print(s: &mut App) {
-    scene_label_online(s);
-    s.drawer_open = true;
-    s.drawer_space = app::DrawerSpace::Print;
-}
-
-/// An image preview on the label printer (Mode Image, link label): photos print, text does not.
-fn scene_label_image(s: &mut App) {
-    scene_image(s);
-    s.link = app::Link::Online("ML Printer_BLE".into());
-    s.preferred = Some("ML Printer_BLE".into());
-    s.preferred_kind = Some(crate::protocol::Kind::Label);
-    s.rssi = Some(-51);
-    s.battery = None;
-    s.info = crate::ble::DeviceInfo { model: Some("A2Y".into()), firmware: Some("V1.06LY".into()), ..crate::ble::DeviceInfo::default() };
-    s.status = "Connected to ML Printer_BLE".into();
+    scene_online(s);
+    s.right_open = Some(RightSection::Print);
 }
 
 fn scene_printing(s: &mut App) {
@@ -564,14 +479,14 @@ fn scene_look(s: &mut App) {
 
 fn scene_ghost_online(s: &mut App) {
     s.fx_on = true;
-    s.link = app::Link::Online("Mini Pocket Printer".into());
+    s.link = app::Link::Online(usb::NAME.into());
     s.text = rune::TextEdit::new("");
 }
 
-fn scene_connecting(s: &mut App) {
-    s.fx_on = true;
-    s.link = app::Link::Connecting;
-    s.status = voice::connecting(1).into();
+/// No printer on the cable: the grey indicator and how to wake it.
+fn scene_waiting(s: &mut App) {
+    scene_text(s);
+    s.link = app::Link::Offline;
 }
 
 fn scene_done(s: &mut App) {
@@ -594,9 +509,10 @@ fn scene_egg(s: &mut App) {
     s.egg_fire();
 }
 
+/// The printer is there, but the last print did not work out.
 fn scene_error(s: &mut App) {
-    scene_text(s);
-    s.error = Some("Printer not found. Switch it on, close the phone app, turn the phone's Bluetooth off and keep the printer close to the PC.".into());
+    scene_online(s);
+    s.apply(usb::Event::Error("The printer is out of paper.".into()));
 }
 
 /// A folder of made-up pictures, so the gallery can be photographed without anyone's memes.
@@ -662,7 +578,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("online", scene_online), ("label-online", scene_label_online), ("label-opened", scene_label_opened), ("label-image", scene_label_image), ("printers", scene_printers), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("connecting", scene_connecting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((1140.0, 640.0)),
         setup: Some(setup),
         poll: Some(poll),
@@ -675,8 +591,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{profile_line, scene_label_online, tray_status};
-    use crate::app::{App, Link};
+    use super::{profile_line, scene_error, tray_status};
+    use crate::app::{App, Link, PrinterView};
 
     #[test]
     fn the_profiler_writes_one_line_of_whole_milliseconds() {
@@ -693,32 +609,23 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_says_offline_plainly_and_the_battery_when_connected() {
+    fn the_tray_says_what_the_indicator_says() {
         // The tooltip is the window title with its separator swapped for a dash, so what the tray
-        // shows is exactly what the taskbar button says. Offline is the one word worth a glance.
+        // shows is exactly what the taskbar button says.
         let mut s = App::default();
-        assert_eq!(tray_status(&s), "Offline");
-        s.link = Link::Online("Mini Pocket Printer_BLE".into());
+        assert_eq!(tray_status(&s), "Waiting for the printer");
+        s.link = Link::Online(crate::usb::NAME.into());
         s.battery = Some(87);
-        assert_eq!(tray_status(&s), "Tronic Printer — Connected · 87%");
+        assert_eq!(tray_status(&s), "Tronic Printer USB — Tronic detected · 87%");
         s.battery = None;
-        assert_eq!(tray_status(&s), "Tronic Printer — Connected");
-        s.link = Link::Connecting;
-        assert_eq!(tray_status(&s), "Tronic Printer — Connecting…");
+        assert_eq!(tray_status(&s), "Tronic Printer USB — Tronic detected");
     }
 
     #[test]
-    fn the_label_snapshot_shows_a_label_theme() {
-        // The snapshot is the only place the label state is looked at on screen, and a `Plain`
-        // theme there draws an empty tag: the scene has to pick a label theme itself.
+    fn the_error_snapshot_shows_the_printer_there_with_its_reason() {
         let mut s = App::default();
-        scene_label_online(&mut s);
-        assert_eq!(s.theme, crate::render::Theme::LabelAddress, "the address tag, not a blank sheet");
-        // Picking the theme must not lose the connection the scene exists to show.
-        assert!(matches!(s.link, Link::Online(ref name) if name == "ML Printer_BLE"), "{:?}", s.link);
-        assert_eq!(s.preferred.as_deref(), Some("ML Printer_BLE"));
-        assert_eq!(s.preferred_kind, Some(crate::protocol::Kind::Label));
-        assert_eq!(s.rssi, Some(-51));
-        assert_eq!(s.status, crate::voice::label_unprintable());
+        scene_error(&mut s);
+        assert_eq!(s.printer_view(), PrinterView::Trouble("The printer is out of paper.".into()));
+        assert_eq!(tray_status(&s), "Tronic Printer USB — Something needs attention");
     }
 }

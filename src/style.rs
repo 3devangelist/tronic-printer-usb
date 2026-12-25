@@ -198,8 +198,13 @@ pub fn grad_b() -> Color {
 pub fn on_accent() -> Color {
     rgb(pal().on_accent)
 }
-/// The printer's own LED turns blue when a client connects, so green would lie.
-pub fn linked() -> Color { rgb(0x3a8bff) }
+/// Detected: the same blue in every palette. Green is what the printer's own light shows for a
+/// full battery, so green would lie.
+pub fn linked() -> Color { rgb(LINKED) }
+const LINKED: u32 = 0x3a8bff;
+/// What is written on a solid [`linked`] ground.
+pub fn on_linked() -> Color { rgb(ON_LINKED) }
+const ON_LINKED: u32 = 0x050a14;
 
 /// The fixed cream of the thermal paper, the same in every palette, and the dark ink typed on it.
 /// Views use these instead of spelling the pair out again: the preview and everything written on
@@ -292,10 +297,20 @@ mod tests {
 
     #[test]
     fn the_linked_indicator_is_a_bright_blue() {
-        // The printer's own LED turns blue when a client connects, so the indicator must read blue.
         let c = linked();
         assert!(c.b > c.r, "the linked blue must beat its red channel");
         assert!(c.b > c.g, "the linked blue must beat its green channel");
+    }
+
+    #[test]
+    fn the_detected_blue_stands_out_in_every_palette_and_can_be_read() {
+        assert!(contrast(ON_LINKED, LINKED) >= 4.5, "the words on the blue are too faint");
+        for p in PALETTES {
+            for (what, bg) in [("the top", p.bg_top), ("the bottom", p.bg_bottom), ("a panel", p.panel)] {
+                let c = contrast(LINKED, bg);
+                assert!(c >= 3.0, "{}: the blue on {what} is {c:.1}:1", p.name);
+            }
+        }
     }
 
     #[test]

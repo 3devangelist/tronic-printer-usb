@@ -14,13 +14,18 @@ pub fn mcp_exe() -> String {
         .unwrap_or(name)
 }
 
-pub const DEFAULT_PORT: u16 = 7391;
+/// What this server calls itself in an assistant's settings. Not `tronic-printer`: that is the
+/// original app's entry, and the two can live side by side.
+pub const SERVER_NAME: &str = "tronic-printer-usb";
+
+/// One above the original app's 7391, so both can be open.
+pub const DEFAULT_PORT: u16 = 7392;
 
 /// 0 until first asked; then the port in use (changed live from the app's settings).
 static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
 /// The port of the app's own HTTP MCP endpoint: `TRONIC_MCP_PORT` if set, else the one saved in
-/// the app's settings, else 7391.
+/// the app's settings, else [`DEFAULT_PORT`].
 pub fn http_port() -> u16 {
     use std::sync::atomic::Ordering::Relaxed;
     let cached = PORT.load(Relaxed);
@@ -45,33 +50,34 @@ pub fn http_url() -> String {
 
 /// The one-liner for Claude Code, over HTTP.
 pub fn claude_code_http_command() -> String {
-    format!("claude mcp add --transport http tronic-printer {}", http_url())
+    format!("claude mcp add --transport http {SERVER_NAME} {}", http_url())
 }
 
 /// The JSON block for hosts that take a URL (Cursor, VS Code, Windsurf and others).
 pub fn json_http_config() -> String {
-    format!("{{\n  \"mcpServers\": {{\n    \"tronic-printer\": {{\n      \"url\": \"{}\"\n    }}\n  }}\n}}", http_url())
+    format!("{{\n  \"mcpServers\": {{\n    \"{SERVER_NAME}\": {{\n      \"url\": \"{}\"\n    }}\n  }}\n}}", http_url())
 }
 
 /// The one-liner for Claude Code.
 pub fn claude_code_command(exe: &str) -> String {
-    format!("claude mcp add tronic-printer -- \"{exe}\"")
+    format!("claude mcp add {SERVER_NAME} -- \"{exe}\"")
 }
 
 /// The JSON block for Claude Desktop, Cursor, Windsurf, VS Code and most other MCP hosts.
 pub fn json_config(exe: &str) -> String {
     let escaped = exe.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("{{\n  \"mcpServers\": {{\n    \"tronic-printer\": {{\n      \"command\": \"{escaped}\",\n      \"args\": []\n    }}\n  }}\n}}")
+    format!("{{\n  \"mcpServers\": {{\n    \"{SERVER_NAME}\": {{\n      \"command\": \"{escaped}\",\n      \"args\": []\n    }}\n  }}\n}}")
 }
 
 /// Everything `tronic-mcp --config` prints.
 pub fn instructions(exe: &str) -> String {
     format!(
-        "Tronic Printer MCP server\n\
-         =========================\n\
+        "Tronic Printer USB MCP server\n\
+         =============================\n\
          \n\
          An AI assistant can print on your Tronic Mini Pocket Printer through this server. Keep the\n\
-         Tronic Printer app open and connected (the light turns green): the server talks to it.\n\
+         Tronic Printer USB app open, the printer on its USB cable and switched on (hold its button\n\
+         for about 3 seconds): the server talks to the app.\n\
          \n\
          Tools: print_text, print_code (QR and barcodes), print_image, printer_status.\n\
          \n\
@@ -125,11 +131,11 @@ mod tests {
     fn the_snippets_name_the_server_and_carry_the_path() {
         let exe = r"C:\Tools\Tronic Printer\tronic-mcp.exe";
         let cmd = claude_code_command(exe);
-        assert!(cmd.starts_with("claude mcp add tronic-printer -- "));
+        assert!(cmd.starts_with("claude mcp add tronic-printer-usb -- "));
         assert!(cmd.contains("\"C:\\Tools\\Tronic Printer\\tronic-mcp.exe\""), "the path is quoted for spaces: {cmd}");
         let json = json_config(exe);
         assert!(json.contains("C:\\\\Tools\\\\Tronic Printer\\\\tronic-mcp.exe"), "backslashes are escaped in JSON: {json}");
-        assert!(json.contains("\"mcpServers\"") && json.contains("\"tronic-printer\""));
+        assert!(json.contains("\"mcpServers\"") && json.contains("\"tronic-printer-usb\""));
         let all = instructions(exe);
         assert!(all.contains("Claude Code") && all.contains("Claude Desktop") && all.contains("print_text"));
     }
@@ -137,9 +143,17 @@ mod tests {
     #[test]
     fn the_http_snippets_point_at_the_apps_own_endpoint() {
         assert_eq!(http_url(), format!("http://127.0.0.1:{}/mcp", http_port()));
-        assert!(claude_code_http_command().starts_with("claude mcp add --transport http tronic-printer http://127.0.0.1:"));
+        assert!(claude_code_http_command().starts_with("claude mcp add --transport http tronic-printer-usb http://127.0.0.1:"));
         assert!(json_http_config().contains(&format!("\"url\": \"{}\"", http_url())));
         assert!(instructions("x").contains(&http_url()));
+    }
+
+    #[test]
+    fn the_original_apps_entry_and_port_are_left_alone() {
+        assert_eq!(DEFAULT_PORT, 7392);
+        for snippet in [claude_code_command("x"), json_config("x"), claude_code_http_command(), json_http_config(), instructions("x")] {
+            assert!(!snippet.contains("tronic-printer ") && !snippet.contains("\"tronic-printer\""), "{snippet}");
+        }
     }
 
     #[test]

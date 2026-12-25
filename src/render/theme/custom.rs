@@ -1,6 +1,6 @@
 //! Themes that live in files, so they can be added and removed without recompiling.
 //!
-//! A theme is a small JSON file in `%APPDATA%\TronicPrinter\themes\`. It names the theme, lists
+//! A theme is a small JSON file in `%APPDATA%\TronicPrinterUSB\themes\`. It names the theme, lists
 //! the little form it asks for, and describes the ticket either as a stack of lines (`"layout":
 //! "page"`, built with the same toolkit as the built-in themes) or as a sideways sheet with
 //! absolute coordinates (`"layout": "sheet"`, turned to print down the paper). See
@@ -619,13 +619,13 @@ pub fn count_loaded() -> usize {
     REGISTRY.read().map(|r| r.len()).unwrap_or(0)
 }
 
-/// `%APPDATA%\TronicPrinter\themes` (or the folder named by `TRONIC_THEMES_DIR`, to try themes
+/// `%APPDATA%\TronicPrinterUSB\themes` (or the folder named by `TRONIC_THEMES_DIR`, to try themes
 /// without touching the real one).
 pub fn dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("TRONIC_THEMES_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("TronicPrinter").join("themes"))
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("TronicPrinterUSB").join("themes"))
 }
 
 /// What reading the folder gave: how many themes, and one line per file that was refused.

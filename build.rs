@@ -132,8 +132,8 @@ fn embed_icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "Tronic Printer");
-        res.set("FileDescription", "Tronic Printer: print from Windows on the Tronic Mini Pocket Printer");
+        res.set("ProductName", "Tronic Printer USB");
+        res.set("FileDescription", "Tronic Printer USB: print from Windows on the Tronic Mini Pocket Printer");
         res.set("LegalCopyright", "MIT");
         if let Err(e) = res.compile() {
             // A missing resource compiler must not stop the build: the app just gets no icon.

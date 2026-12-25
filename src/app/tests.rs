@@ -8,13 +8,13 @@ use std::time::Instant;
 
 use rune::{ImageCache, KeyEvent, TextEdit};
 
-use crate::ble::{Cmd, Event};
 use crate::gallery;
 use crate::ipc::IpcMsg;
 use crate::protocol::{self, Bitmap};
 use crate::render::{self, Align, FontChoice, TextOpts, Theme};
 use crate::settings;
 use crate::term;
+use crate::usb::{self, Cmd, DeviceInfo, Event};
 use crate::voice;
 
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -373,18 +373,6 @@ use crate::voice;
     }
 
     #[test]
-    fn a_label_ticket_never_receives_a_placement() {
-        let mut app = tall_plain_app();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let label = app.compose().unwrap();
-        app.add_icon("star-fill");
-        assert_eq!(app.placements.len(), 1, "the state keeps the pick");
-        assert_eq!(app.compose().unwrap(), label, "but the label has no pictogram");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap(), &label, "and neither does the preview");
-    }
-
-    #[test]
     fn a_themed_pocket_ticket_gets_the_placement_once_and_no_slot_is_fed() {
         let mut app = App::default();
         app.set_theme(Theme::Receipt);
@@ -590,7 +578,7 @@ use crate::voice;
     fn review_mode_refuses_every_command_at_the_send_gate() {
         let (mut app, mut rx) = online_app();
         app.review_mode = true;
-        for cmd in [Cmd::Connect(None), Cmd::Disconnect, Cmd::Refresh, Cmd::Scan, Cmd::Print(vec![])] {
+        for cmd in [Cmd::Refresh, Cmd::Print(vec![])] {
             assert!(!app.send(cmd), "the review gate refuses every command");
         }
         assert!(rx.try_recv().is_err(), "not one command reached the worker");
@@ -599,27 +587,9 @@ use crate::voice;
     }
 
     #[test]
-    fn a_refused_scan_or_connect_does_not_leave_a_stuck_pill_in_review_mode() {
-        let (mut app, mut rx) = online_app();
-        app.review_mode = true;
-        app.preferred = Some("p".into());
-
-        app.scan_printers();
-        assert!(!app.scanning, "no worker will clear the flag, so never raise it");
-        assert!(rx.try_recv().is_err(), "the scan never reached a worker");
-
-        app.connect();
-        assert_ne!(app.link, Link::Connecting, "a refused Connect must not read Connecting…");
-        assert_eq!(app.link, Link::Offline);
-        assert!(rx.try_recv().is_err(), "the connect never reached a worker");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("Review mode")));
-    }
-
-    #[test]
     fn review_mode_silences_every_printing_entry_point() {
         let (mut app, mut rx, dir) = gallery_app("review", true, true);
         app.review_mode = true;
-        app.preferred = Some("p".into());
         app.text = TextEdit::new("hello");
         app.refresh();
         let bitmap = app.composed.clone().expect("a real ticket: without the gate this would print");
@@ -632,12 +602,9 @@ use crate::voice;
         app.send_bitmap(&bitmap, 1, protocol::TEAR_OFF_DOTS, 0);
         app.flush_terminal(protocol::TEAR_OFF_DOTS);
         app.drain_gallery_queue();
-        app.connect();
-        app.scan_printers();
         app.refresh_info();
-        app.disconnect();
 
-        assert!(rx.try_recv().is_err(), "no Connect, Disconnect, Refresh, Scan or Print reached the worker");
+        assert!(rx.try_recv().is_err(), "no Refresh or Print reached the worker");
         assert_eq!(app.printing, Printing::Idle, "no job was ever handed over");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -713,446 +680,56 @@ use crate::voice;
     }
 
     #[test]
-    fn the_first_scan_tries_one_printer_even_with_none_remembered() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        let t0 = Instant::now();
-        // Nothing remembered: the first scan still goes and asks the worker to pick.
-        assert!(app.tick_connection(t0).is_some(), "a fresh install with nothing remembered goes looking");
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))), "the worker is sent to choose the first printer it finds");
-        app.connect();
-        assert_eq!(app.link, Link::Offline, "connect() without a pick sends nothing either");
-        assert_eq!(app.status, "Choose a printer");
-        assert!(rx.try_recv().is_err(), "connect() without a pick sends nothing either");
-    }
-
-    #[test]
-    fn the_startup_chooser_opens_the_printer_space() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.startup_chooser();
-        assert!(app.drawer_open, "the drawer opens by itself");
-        assert_eq!(app.drawer_space, DrawerSpace::Printer, "on the printer list, not the themes");
-        assert!(app.scanning, "and a scan is under way");
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Scan)), "the scan reaches the worker");
-        assert!(app.preferred.is_none());
-        assert_eq!(app.link, Link::Offline, "opening the chooser connects nothing");
-    }
-
-    #[test]
-    fn the_app_connects_to_the_chosen_printer_and_retries_after_a_miss() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), preferred: Some("Mini Pocket Printer_BLE".into()), preferred_kind: Some(protocol::Kind::Pocket), ..App::default() };
-        let t0 = Instant::now();
-        assert!(app.tick_connection(t0).is_some());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "the chosen printer, never another");
-        assert_eq!(app.link, Link::Connecting);
-        assert!(app.tick_connection(t0).is_none(), "no second scan while one runs");
-
-        app.apply(Event::Error("Printer not found".into()));
-        assert_eq!(app.link, Link::Offline);
-        assert!(app.tick_connection(Instant::now()).is_some());
-        assert!(rx.try_recv().is_err(), "too soon to retry");
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "retries after a pause, on the same device");
-    }
-
-    #[test]
-    fn pressing_disconnect_stops_the_automatic_connection_until_connect_is_pressed() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App {
-            cmd: Some(tx),
-            preferred: Some("Mini Pocket Printer_BLE".into()),
-            preferred_kind: Some(protocol::Kind::Pocket),
-            link: Link::Online("Mini Pocket Printer_BLE".into()),
-            ..App::default()
-        };
-        app.disconnect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Disconnect)));
-        app.apply(Event::Disconnected);
-        let later = Instant::now() + std::time::Duration::from_secs(60);
-        assert!(app.tick_connection(later).is_none());
-        assert!(rx.try_recv().is_err(), "the user wanted it off");
-        app.connect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"));
-    }
-
-    #[test]
-    fn preferring_a_label_printer_remembers_it_and_refuses_a_pocket_theme() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Label));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
-            "the pick is what the worker connects to");
-        // A pocket theme put back on a label head is refused: that head prints pictures, or its
-        // own label themes. (The pick itself brings a label theme; see the connect test below.)
-        app.set_theme(Theme::Receipt);
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn connecting_to_a_label_printer_picks_a_label_theme() {
-        // A plain app starts on a pocket theme, which that head can only draw as a blank tag.
+    fn the_printer_shows_up_and_leaves_by_itself_and_its_info_goes_with_it() {
         let mut app = App::default();
-        assert_eq!((app.theme, app.theme.target()), (Theme::Plain, render::Target::Pocket));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelAddress, "the label printer gets a theme its tag can hold");
-        app.refresh();
-        assert!(app.composed.is_ok(), "{:?}", app.composed.as_ref().err());
-        assert!(app.can_print(), "a label theme is a job that head can print");
-        assert!(!app.shows_blank_sheet(), "the stage shows the ticket, not an empty tag");
-
-        // An explicit pick does the same, before the link is even up; a pocket pick changes nothing.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelAddress);
-        picked.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(picked.theme, Theme::Plain, "a pocket pick drops the label theme: see the going-back test");
-    }
-
-    #[test]
-    fn a_chosen_label_theme_is_kept_on_connect() {
-        let mut app = App::default();
-        app.set_theme(Theme::LabelGift);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelGift, "a label theme the user chose is never swapped");
-
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelName);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelName, "the explicit pick keeps it too");
-    }
-
-    #[test]
-    fn going_back_to_a_pocket_printer_leaves_the_label_theme() {
-        // A label theme on a 384-dot head: `compose` would draw the 112-dot tag in a corner and
-        // the rest of the ticket would be white. The link is what tells the app the head changed.
-        let mut app = App::default();
-        app.set_theme(Theme::LabelGift);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelGift, "still the label theme on its own printer");
-
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-50)));
-        assert_eq!(app.theme.target(), render::Target::Pocket, "the label theme gives way");
-        assert_eq!(app.theme, Theme::Plain, "a plain pocket ticket, keeping what was typed");
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| b.width), Ok(protocol::WIDTH_DOTS), "a 384-dot ticket again");
-        assert!(app.can_print(), "and a pocket head can print it");
-
-        // The explicit pick does the same, before the link is even up.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelParcel);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelParcel, "a label pick keeps the label theme");
-        picked.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(picked.theme, Theme::Plain, "a pocket pick brings a pocket theme back");
-    }
-
-    #[test]
-    fn a_label_theme_is_kept_within_the_label_printer() {
-        // Reconnecting, a lost link, a repeat pick: as long as the head is the label printer, the
-        // label theme stays. Only the kind of the device decides, never the number of connects.
-        let mut app = App::default();
-        app.set_theme(Theme::LabelPlant);
-        app.apply(Event::Connected("ML Printer_BLE".into(), Some(-60)));
-        app.apply(Event::Disconnected);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.theme, Theme::LabelPlant, "the tag survives a reconnect");
-
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx), ..App::default() };
-        picked.set_theme(Theme::LabelParcel);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        picked.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert_eq!(picked.theme, Theme::LabelParcel, "a repeat pick of the same head changes nothing");
-        picked.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(picked.theme, Theme::LabelParcel, "and the connect after it keeps it too");
-        assert_eq!(picked.theme.target(), render::Target::Label);
-    }
-
-    #[test]
-    fn a_picked_label_printer_cannot_print_a_text_ticket() {
-        let (mut app, _rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        assert!(!app.can_print(), "a text ticket cannot print on a label printer");
-        app.mode = Mode::Image;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        assert!(app.can_print(), "a picture can print on a label printer");
-        app.preferred_kind = None;
-        assert!(app.can_print(), "a pocket printer can print it too");
-    }
-
-    #[test]
-    fn an_explicit_label_pick_picks_a_label_theme_and_refuses_a_pocket_job() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert_eq!(app.theme.target(), render::Target::Pocket, "start on a pocket theme");
-
-        app.prefer("ML Printer_BLE", protocol::Kind::Label);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
-        assert_eq!(app.theme.target(), render::Target::Label, "a label pick swaps in a label theme");
-        assert!(app.on_a_label_printer(), "the pick is authoritative before the link comes up");
-
-        // A pocket theme forced back on that head must not produce a pocket job.
-        app.set_theme(Theme::Receipt);
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle);
-        assert!(rx.try_recv().is_err(), "no pocket job reached the label head");
-    }
-
-    #[test]
-    fn a_link_change_to_a_pocket_printer_drops_the_label_theme() {
-        let (mut app, _rx) = online_app();
-        app.set_theme(Theme::LabelGift);
-        app.link = Link::Online("ML Printer_BLE".into());
-        // Remembered pick AND live link say Label: only the connected head can change that.
-        app.preferred_kind = Some(protocol::Kind::Label);
-        assert!(app.on_a_label_printer(), "on the label head the label theme stays");
-
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-50)));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket), "the live Pocket realigns the pick");
-        assert_eq!(app.theme.target(), render::Target::Pocket, "the label theme gives way");
-        assert_eq!(app.theme, Theme::Plain);
-        assert!(!app.on_a_label_printer(), "the live Pocket head is the answer now");
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert!(app.can_print(), "and its ticket is printable again");
-    }
-
-    #[test]
-    fn a_stale_preferred_kind_cannot_flip_the_kind_of_the_live_link() {
-        let (mut app, _rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-
-        // The remembered pick says Label, but the head that came up is a Pocket (auto-connect).
-        app.preferred_kind = Some(protocol::Kind::Label);
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), None));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket), "the live head reconciles the pick");
-        assert_eq!(app.active_kind(), Some(protocol::Kind::Pocket));
-        assert!(!app.on_a_label_printer(), "a connected Pocket is never answered as a Label");
-        assert!(app.can_print(), "so its pocket job is not refused");
-
-        // The other way: a stale Pocket pick must not excuse a pocket raster on a Label head.
-        app.preferred_kind = Some(protocol::Kind::Pocket);
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Label), "the live head reconciles it back");
-        assert_eq!(app.active_kind(), Some(protocol::Kind::Label));
-        assert!(app.on_a_label_printer());
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert!(!app.can_print(), "a pocket ticket is refused on that head");
-
-        // No usable link: the pick is the only answer, including for a name we cannot classify.
-        app.preferred_kind = Some(protocol::Kind::Label);
-        app.link = Link::Offline;
-        assert!(app.on_a_label_printer());
-        app.link = Link::Online("p".into());
-        assert!(app.on_a_label_printer(), "an unclassifiable name falls back to the pick");
-    }
-
-    #[test]
-    fn preferring_a_pocket_printer_does_not_block_a_print() {
-        let (mut app, mut rx) = online_app();
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert_eq!(app.preferred.as_deref(), Some("Mini Pocket Printer_BLE"));
-        assert_eq!(app.preferred_kind, Some(protocol::Kind::Pocket));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"));
-        app.link = Link::Online("Mini Pocket Printer_BLE".into());
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))), "a pocket printer gets the job");
-    }
-
-    #[test]
-    fn a_printer_that_disappears_leaves_the_link_off() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App {
-            cmd: Some(tx),
-            preferred: Some("ML Printer_BLE".into()),
-            preferred_kind: Some(protocol::Kind::Label),
-            link: Link::Online("ML Printer_BLE".into()),
-            ..App::default()
-        };
-        app.apply(Event::Disconnected);
-        assert_eq!(app.link, Link::Offline);
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "the pick is kept, never swapped for another printer");
-        // It tries that device again, never the strongest Pocket of a scan.
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
-    }
-
-    #[test]
-    fn an_auto_connect_with_only_a_label_present_connects_that_label() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))),
-            "with no remembered target the worker takes the first printer, Label included");
-        app.apply(Event::Connected("ML Printer_BLE".into(), Some(-40)));
-        assert_eq!(app.link, Link::Online("ML Printer_BLE".into()));
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "it becomes the retry target");
-        assert!(app.on_a_label_printer());
-        // A connection is not a printing permission: a pocket theme stays refused on that head.
-        app.text = TextEdit::new("hello");
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert!(!app.can_print(), "connecting a Label never unlocks a pocket job");
-    }
-
-    #[test]
-    fn a_sudden_disconnect_reconnects_to_the_same_printer() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        app.apply(Event::Disconnected);
-        assert_eq!(app.link, Link::Offline);
-        assert!(rx.try_recv().is_err(), "no instant retry: the pause starts at the drop");
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        assert!(app.tick_connection(later).is_some());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
-            "the same head, never a fresh scan that might pick another one");
-    }
-
-    #[test]
-    fn an_auto_miss_stays_offline_without_an_error_bubble() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        app.apply(Event::Error("Printer not found. Switch it on, close the phone app".into()));
-        assert_eq!(app.link, Link::Offline);
-        assert!(app.error.is_none(), "no ghost bubble when nobody answered an automatic scan");
-        assert!(app.error_at.is_none(), "and no bubble timestamp");
-        assert!(app.tick_connection(Instant::now()).is_some());
-        assert!(rx.try_recv().is_err(), "even quiet misses wait for the retry pause");
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))), "still looking, quietly");
-        app.apply(Event::Error("Printer not found".into()));
-        assert!(app.error.is_none(), "a second miss is just as quiet");
-    }
-
-    #[test]
-    fn a_remembered_printer_that_is_off_fails_quietly_too() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        app.apply(Event::Disconnected);
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"));
-
-        // The device was turned off: same "not found", same quiet Offline, target kept for later.
-        app.apply(Event::Error("Printer not found. Switch it on".into()));
-        assert_eq!(app.link, Link::Offline);
-        assert!(app.error.is_none(), "an automatic retry of a remembered head is still quiet");
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"));
-    }
-
-    #[test]
-    fn preferring_another_printer_changes_the_reconnect_target() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-        assert_eq!(app.preferred.as_deref(), Some("ML Printer_BLE"), "auto-connect records the head it got");
-        app.apply(Event::Disconnected);
-
-        app.prefer("Mini Pocket Printer_BLE", protocol::Kind::Pocket);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "the explicit pick is what Connect sends now");
-        app.apply(Event::Disconnected);
-        let later = Instant::now() + std::time::Duration::from_secs(13);
-        app.tick_connection(later);
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "Mini Pocket Printer_BLE"),
-            "and it is the pick, not the old Label, that the ticker retries");
-    }
-
-    #[test]
-    fn disconnect_stops_reconnecting_an_auto_connected_printer() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        app.apply(Event::Connected("ML Printer_BLE".into(), None));
-
-        app.disconnect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Disconnect)));
-        app.apply(Event::Disconnected);
-        let later = Instant::now() + std::time::Duration::from_secs(60);
-        assert!(app.tick_connection(later).is_none(), "Disconnect wins until a new Connect");
-        assert!(rx.try_recv().is_err(), "nothing reaches the worker");
-
-        app.connect();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(Some(id))) if id == "ML Printer_BLE"),
-            "Connect starts again, on the same head");
-    }
-
-    #[test]
-    fn real_errors_keep_their_bubble_even_during_auto_connect() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App { cmd: Some(tx), ..App::default() };
-        app.tick_connection(Instant::now());
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Connect(None))));
-        // The auto scan missed: that "not found" is normal, not a bubble. On the old code the
-        // handler always set `error`, so this assertion fails there and proves the filter.
-        app.apply(Event::Error("Printer not found. Switch it on and close the phone app".into()));
-        assert!(app.error.is_none(), "an auto miss is quiet");
-        app.apply(Event::Error("Bluetooth is not available: no adapter".into()));
-        assert_eq!(app.link, Link::Offline);
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("Bluetooth is not available")));
-        assert!(app.error_at.is_some(), "a dead radio is a real failure");
-
-        // An explicit pick that misses is a real error too, not an automatic quiet miss.
-        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
-        let mut picked = App { cmd: Some(tx2), preferred: Some("Missing Printer".into()), ..App::default() };
-        picked.connect();
-        picked.apply(Event::Error("Printer not found. Switch it on".into()));
-        assert!(picked.error.is_some(), "the user asked for that printer: say it was not found");
-    }
-
-    #[test]
-    fn device_info_and_signal_are_kept_and_cleared_with_the_link() {
-        let mut app = App::default();
-        app.apply(Event::Connected("Mini Pocket Printer_BLE".into(), Some(-51)));
-        assert_eq!(app.status, "Connected to Mini Pocket Printer_BLE (-51 dBm)");
+        assert_eq!(app.printer_view(), PrinterView::Waiting);
+        app.apply(Event::Connected(usb::NAME.into()));
+        assert_eq!(app.printer_view(), PrinterView::Detected, "nobody pressed anything");
+        assert_eq!(app.status, voice::DETECTED);
         app.apply(Event::Info(DeviceInfo { model: Some("A2Y".into()), battery: Some(98), ..DeviceInfo::default() }));
         assert_eq!((app.battery, app.info.model.as_deref()), (Some(98), Some("A2Y")));
         app.apply(Event::Disconnected);
-        assert_eq!((app.battery, app.info.model.as_deref(), app.rssi), (None, None, None));
+        assert_eq!((app.battery, app.info.model.as_deref()), (None, None));
+        assert_eq!(app.printer_view(), PrinterView::Waiting, "back to waiting by itself");
+        assert!(app.error.is_none(), "a printer that is switched off is not an error");
+    }
+
+    #[test]
+    fn a_failed_print_shows_its_reason_until_it_is_read_or_printed_over() {
+        let (mut app, mut rx) = online_app();
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        app.print();
+        assert_eq!(app.printer_view(), PrinterView::Printing(0.0));
+        let why = "The printer is out of paper.";
+        app.apply(Event::Error(why.into()));
+        assert_eq!(app.printer_view(), PrinterView::Trouble(why.into()));
+        app.dismiss_error();
+        assert_eq!((app.printer_view(), app.error.as_deref()), (PrinterView::Detected, None));
+
+        app.apply(Event::Error(why.into()));
+        app.print();
+        assert!(matches!(app.printer_view(), PrinterView::Printing(_)), "the next print puts it away");
+        while rx.try_recv().is_ok() {}
+        // Unplugged with an error up: grey again, whatever went wrong before.
+        app.apply(Event::Disconnected);
+        app.apply(Event::Error("The printer went away while printing.".into()));
+        assert_eq!(app.printer_view(), PrinterView::Waiting);
+        app.apply(Event::Connected(usb::NAME.into()));
+        assert_eq!(app.printer_view(), PrinterView::Detected, "a fresh start");
+    }
+
+    #[test]
+    fn a_print_that_died_with_the_cable_is_not_sent_again() {
+        let (mut app, mut rx) = online_app();
+        app.text = TextEdit::new("hello");
+        app.refresh();
+        app.print();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Print(_))));
+        app.apply(Event::Disconnected);
+        app.apply(Event::Connected(usb::NAME.into()));
+        app.tick_terminal(Instant::now());
+        assert!(rx.try_recv().is_err(), "only the user prints it again");
     }
 
     #[test]
@@ -1172,7 +749,7 @@ use crate::voice;
             answer.try_recv().unwrap()
         };
         let mut offline = App::default();
-        assert!(ask(&mut offline, "x", false).contains("not connected"));
+        assert_eq!(ask(&mut offline, "x", false), format!("ERR {}", usb::NOT_THERE));
         let (mut busy, _rx) = online_app();
         busy.printing = Printing::Sending;
         assert!(ask(&mut busy, "x", false).contains("busy"));
@@ -1180,16 +757,6 @@ use crate::voice;
         let long = "line\n".repeat(400);
         assert!(ask(&mut app, &long, false).contains("--force"));
         assert!(ask(&mut app, &long, true).starts_with("OK"));
-    }
-
-    #[test]
-    fn the_oneshot_refuses_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        let reply = app.print_once("hi", false);
-        assert!(reply.starts_with("ERR"), "{reply}");
-        assert!(reply.contains(voice::label_unprintable()), "{reply}");
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
     }
 
     #[test]
@@ -1201,7 +768,7 @@ use crate::voice;
         app.print();
         assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
         assert!(rx.try_recv().is_err(), "offline: no job reaches the worker");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("not connected")), "{:?}", app.error);
+        assert!(app.error.as_deref() == Some(usb::NOT_THERE), "{:?}", app.error);
     }
 
     #[test]
@@ -1285,9 +852,9 @@ use crate::voice;
         app.apply(Event::Error("paper jam".into()));
         assert_eq!(app.printing, Printing::Failed { at: 4.0 });
         assert!(!app.printing.is_busy() && app.printing.done_at().is_none());
-        // An error with no job running (a scan that found nothing) belongs to the link.
+        // An error with no job running leaves the lifecycle alone.
         app.printing = Printing::Idle;
-        app.apply(Event::Error("Printer not found".into()));
+        app.apply(Event::Error("The printer does not answer.".into()));
         assert_eq!(app.printing, Printing::Idle, "and leaves the Print button available");
     }
 
@@ -1314,12 +881,12 @@ use crate::voice;
         app.print();
         app.apply(Event::Disconnected);
         assert!(matches!(app.printing, Printing::Failed { .. }), "the job died with the link");
-        app.apply(Event::Connected("p".into(), None));
+        app.apply(Event::Connected("p".into()));
         assert_eq!(app.printing, Printing::Idle, "a fresh link is a fresh start");
         assert!(app.can_print());
         // A finished job keeps its stamp: the effects still die down after it.
         app.printing = Printing::Done { at: 3.0 };
-        app.apply(Event::Connected("p".into(), None));
+        app.apply(Event::Connected("p".into()));
         assert_eq!(app.printing, Printing::Done { at: 3.0 });
     }
 
@@ -1336,183 +903,6 @@ use crate::voice;
         assert!(!app.can_print(), "running: still off");
         app.print();
         assert!(rx.try_recv().is_err(), "and nothing is queued behind the running job");
-    }
-
-    #[test]
-    fn the_live_terminal_refuses_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.term.push("x", Instant::now());
-        app.flush_terminal(protocol::TEAR_OFF_DOTS);
-        assert_eq!(app.error.as_deref(), Some(voice::label_unprintable()));
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn a_link_on_a_label_printer_refuses_a_text_ticket_at_print_time() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        assert!(!app.can_print(), "a text ticket cannot print on a label printer");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn a_text_tab_on_a_label_printer_shows_a_blank_label() {
-        let (mut app, _rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        // A theme with text in its box: had `refresh` gone through the pocket render, the stage
-        // would hold a 384-dot ticket instead of the label.
-        app.set_theme(Theme::Receipt);
-        app.mode = Mode::Text;
-        app.refresh();
-        let sheet = app.composed.as_ref().expect("the label sits on the stage");
-        assert_eq!((sheet.width, sheet.height), (render::LABEL_WIDTH, render::LABEL_HEIGHT), "the pocket theme must not reach a label printer");
-        assert!(app.shows_blank_sheet(), "the blank label is no job: it leaves no paper after it");
-        assert!(app.regions.is_empty(), "a label has nothing to write on: {:#?}", app.regions);
-    }
-
-    #[test]
-    fn a_blank_label_gets_no_full_width_write_box() {
-        let (mut app, _rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        // Plain with an empty box is the case that used to push a 384-dot `body` region onto the
-        // stage: on a label printer the sheet is 112 dots wide, and `compose` ignores that text.
-        app.theme = Theme::Plain;
-        app.text = TextEdit::new("");
-        app.mode = Mode::Text;
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| (b.width, b.height)), Ok((render::LABEL_WIDTH, render::LABEL_HEIGHT)), "still the blank label");
-        assert!(!app.regions.iter().any(|r| r.x1 == protocol::WIDTH_DOTS), "no 384-dot write box on a 112-dot label: {:#?}", app.regions);
-        assert!(app.regions.is_empty(), "and nothing else is writable there: {:#?}", app.regions);
-    }
-
-    #[test]
-    fn a_label_theme_prints_from_the_text_tab() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.set_theme(Theme::LabelAddress);
-        // A tag is drawn from its fields; the text box is not on it, so an emptied box is no
-        // reason to refuse the job.
-        app.text = TextEdit::new("");
-        app.edit_for("to").replace_text("Alex Dupont");
-        app.refresh();
-        {
-            let label = app.composed.as_ref().expect("the tag sits on the stage");
-            assert_eq!((label.width, label.height), (render::LABEL_WIDTH, render::LABEL_HEIGHT), "the label theme draws the 112-dot tag");
-            assert!(label.data.iter().any(|b| *b != 0), "the tag carries its fields");
-            assert!(!app.shows_blank_sheet(), "a label theme is a job, not the blank label");
-            assert!(app.can_print(), "a label theme can print on the label printer");
-        }
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "one label only");
-    }
-
-    #[test]
-    fn a_pocket_theme_still_refused_on_a_label_printer() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.set_theme(Theme::Receipt);
-        app.refresh();
-        assert_eq!(app.composed.as_ref().map(|b| (b.width, b.height)), Ok((render::LABEL_WIDTH, render::LABEL_HEIGHT)), "a pocket theme is no label");
-        assert!(!app.can_print(), "a pocket theme cannot print on a label printer");
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle, "a refused print leaves the lifecycle alone");
-        assert!(rx.try_recv().is_err(), "a label printer gets no job");
-    }
-
-    #[test]
-    fn the_label_printer_refusal_cuts_the_terminal_debt() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        let t0 = Instant::now();
-        app.term.push("building the thing…", t0);
-        assert!(app.term.due(t0 + term::IDLE), "the buffer owes a batch before the refusal");
-        app.flush_terminal(protocol::TEAR_OFF_DOTS);
-        assert_eq!(app.error.as_deref(), Some(voice::label_unprintable()));
-        assert_eq!(app.term.unprinted(), 0, "the refused buffer no longer owes");
-        assert!(!app.term.due(t0 + term::IDLE), "the tick must not ask for the same batch again");
-        assert!(app.tick_terminal(t0 + term::IDLE).is_none(), "no further flush is scheduled");
-        assert!(rx.try_recv().is_err(), "nothing was sent to the printer");
-    }
-
-    #[test]
-    fn the_feed_only_tick_on_a_label_printer_sends_nothing_and_cuts_the_debt() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.term.owes_feed = true;
-        assert!(app.tick_terminal(Instant::now()).is_none(), "the feed-only tick asks for nothing on a label printer");
-        assert!(!app.term.owes_feed, "the feed debt is cut on a label printer");
-        assert!(rx.try_recv().is_err(), "no feed job was sent to the label printer");
-    }
-
-    #[test]
-    fn a_gallery_picture_is_not_printed_on_a_label_printer() {
-        let (mut app, mut rx, dir) = gallery_app("label", true, true);
-        app.link = Link::Online("ML Printer_BLE".into());
-        let t0 = Instant::now();
-        app.tick_gallery(t0);
-        write_png(&dir.join("new.png"));
-        app.tick_gallery(t0 + gallery::SCAN_EVERY);
-        app.tick_gallery(t0 + gallery::SCAN_EVERY * 2);
-        assert!(rx.try_recv().is_err(), "a label printer gets no gallery job");
-        assert_eq!(app.gallery.queue.len(), 1, "the queue is left alone on a label printer");
-        assert_eq!(app.gallery.auto_printed, 0, "a label printer is never auto-printed");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_label_printer_prints_a_picture_as_one_label() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.mode = Mode::Image;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        app.print();
-        assert!(app.error.is_none(), "{:?}", app.error);
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "one label only");
-    }
-
-    #[test]
-    fn a_label_printer_refuses_a_text_ticket() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.text = TextEdit::new("hello");
-        app.refresh();
-        app.print();
-        assert_eq!(app.error.as_deref(), Some(voice::label_pictures_only()));
-        assert_eq!(app.printing, Printing::Idle);
-        assert!(rx.try_recv().is_err(), "nothing was sent");
-    }
-
-    #[test]
-    fn a_label_print_ignores_the_copies_setting() {
-        let (mut app, mut rx) = online_app();
-        app.link = Link::Online("ML Printer_BLE".into());
-        app.mode = Mode::Image;
-        app.copies = 4;
-        app.source = Some(render::Source::from_image(
-            "t",
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(64, 48, image::Rgba([90, 90, 90, 255]))),
-        ));
-        app.refresh();
-        app.print();
-        let Ok(Cmd::Print(job)) = rx.try_recv() else { panic!("a label print") };
-        assert_eq!(job, protocol::label_job(app.composed.as_ref().unwrap(), app.density_level()));
-        assert!(rx.try_recv().is_err(), "copies ignored: one label");
     }
 
     #[test]
@@ -1606,14 +996,14 @@ use crate::voice;
     #[test]
     fn the_window_title_tells_what_the_printer_is_doing() {
         let mut app = App::default();
-        assert_eq!(app.window_title(), "Tronic Printer");
-        app.link = Link::Connecting;
-        assert_eq!(app.window_title(), "Tronic Printer · Connecting…");
+        assert_eq!(app.window_title(), "Tronic Printer USB · Waiting for the printer");
         app.link = Link::Online("p".into());
         app.battery = Some(87);
-        assert_eq!(app.window_title(), "Tronic Printer · Connected · 87%");
+        assert_eq!(app.window_title(), "Tronic Printer USB · Tronic detected · 87%");
         app.printing = Printing::Running { progress: 0.426 };
-        assert_eq!(app.window_title(), "Tronic Printer · Printing 43%");
+        assert_eq!(app.window_title(), "Tronic Printer USB · Printing 43%");
+        app.apply(Event::Error("The printer is out of paper.".into()));
+        assert_eq!(app.window_title(), "Tronic Printer USB · Something needs attention");
     }
 
     #[test]
@@ -2019,8 +1409,7 @@ use crate::voice;
     fn every_part_of_every_theme_can_be_written_on_in_the_preview_or_in_the_bar() {
         for theme in Theme::all() {
             // The label themes draw their fields only, never the text box: a tag has room for a
-            // few short lines, so `body` is nowhere on the paper. Skip them here; what they print
-            // with is checked by `a_label_theme_prints_from_the_text_tab`.
+            // few short lines, so `body` is nowhere on the paper. Skip them here.
             if theme.target() == render::Target::Label {
                 continue;
             }
@@ -2218,19 +1607,6 @@ and another one"));
     }
 
     #[test]
-    fn the_printers_fold_is_closed_by_default_and_toggles() {
-        let mut app = App::default();
-        assert!(!app.printers_open, "the printers fold starts closed");
-        app.toggle_printers();
-        assert!(app.printers_open, "toggle_printers opens it");
-        assert!(app.dirty, "toggling the printers fold must mark the app dirty");
-        app.dirty = false;
-        app.toggle_printers();
-        assert!(!app.printers_open, "toggle_printers closes it");
-        assert!(app.dirty, "closing it must mark the app dirty too");
-    }
-
-    #[test]
     fn the_image_more_fold_is_closed_by_default_and_toggles() {
         let mut app = App::default();
         assert!(!app.image_more_open, "image_more_open starts false");
@@ -2276,7 +1652,7 @@ and another one"));
         let mut app = App { clock: 12.5, printing: Printing::Running { progress: 0.5 }, ..App::default() };
         app.apply(Event::PrintDone);
         assert_eq!(app.printing.done_at(), Some(12.5));
-        app.apply(Event::Error("connection failed".into()));
+        app.apply(Event::Error("the printer went away".into()));
         assert_eq!(app.error_at, Some(12.5));
         app.clock = 20.0;
         app.print();
@@ -2499,53 +1875,6 @@ and another one"));
     }
 
     #[test]
-    fn a_label_picture_still_takes_no_pictogram() {
-        let label = || App { mode: Mode::Image, preferred_kind: Some(protocol::Kind::Label), source: Some(blank_picture()), ..App::default() };
-        let mut plain = label();
-        let composed_plain = plain.compose().expect("a label draws");
-        plain.refresh();
-        let refreshed_plain = plain.composed.clone().expect("a label draws");
-        let mut marked = label();
-        marked.add_icon("star-fill");
-        assert_eq!(marked.compose().expect("a label draws"), composed_plain, "compose ignores the pictogram");
-        marked.refresh();
-        assert_eq!(marked.composed.expect("a label draws"), refreshed_plain, "and so does refresh");
-    }
-
-    #[test]
-    fn the_label_cache_keeps_the_scaled_picture_between_identical_crops() {
-        // 300×120, left half black, right half white: moving the 30:14 window selects other pixels.
-        let mut rgba = image::RgbaImage::from_pixel(300, 120, image::Rgba([255, 255, 255, 255]));
-        for y in 0..120 {
-            for x in 0..150 {
-                rgba.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-        let mut app = App::default();
-        app.preferred_kind = Some(protocol::Kind::Label);
-        app.mode = Mode::Image;
-        app.pic_opts.crop = Some(render::Crop::centered(30.0 / 14.0));
-        app.source = Some(render::Source::from_image("t", image::DynamicImage::ImageRgba8(rgba)));
-        let cached = |app: &App| app.label_prepared.as_ref().map(|(_, _, _, _, _, p)| p.identity());
-        let first = app.compose_image().expect("a label draws");
-        let scaled = cached(&app);
-        assert!(scaled.is_some(), "the scaled label is kept");
-        let second = app.compose_image().expect("a label draws");
-        assert_eq!(first, second, "the same crop gives the same label");
-        assert_eq!(cached(&app), scaled, "and does not rescale again");
-        // Brightness and contrast are cheap: they must not throw the scaled label away.
-        app.pic_opts.brightness = 0.3;
-        app.pic_opts.contrast = -0.2;
-        app.compose_image().expect("a label draws");
-        assert_eq!(cached(&app), scaled, "only the tone changed");
-        // A moved window is another scale, and another part of the picture.
-        app.pic_opts.crop = Some(render::Crop { aspect: 30.0 / 14.0, x: 0.1, y: 0.5 });
-        let moved = app.compose_image().expect("a label draws");
-        assert_ne!(cached(&app), scaled, "a moved window needs a new scale");
-        assert_ne!(moved, first, "and selects other pixels");
-    }
-
-    #[test]
     fn a_short_press_on_a_thumbnail_picks_it_and_a_pull_onto_the_preview_shows_it() {
         let (mut app, mut rx, dir) = gallery_app("dnd", false, true);
         let pic = dir.join("dog.png");
@@ -2604,26 +1933,6 @@ and another one"));
         for r in &app.regions {
             assert!(r.y1 <= 8000, "region outside the visible tail: {r:?}");
         }
-    }
-
-    #[test]
-    fn scan_printers_sends_a_scan_without_dropping_the_link() {
-        let (mut app, mut rx) = online_app();
-        app.scan_printers();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Scan)), "a scan is asked for");
-        assert!(rx.try_recv().is_err(), "nothing else is sent");
-        assert!(matches!(app.link, Link::Online(_)), "the current link stays up");
-        assert!(app.scanning, "a scan is running");
-    }
-
-    #[test]
-    fn a_discovered_list_ends_the_scan() {
-        let mut app = App { scanning: true, ..App::default() };
-        app.apply(Event::Discovered(Vec::new()));
-        assert!(!app.scanning, "the scan is over");
-        app.scanning = true;
-        app.apply(Event::Error("scan failed".into()));
-        assert!(!app.scanning, "an error ends the scan too");
     }
 
     #[test]
