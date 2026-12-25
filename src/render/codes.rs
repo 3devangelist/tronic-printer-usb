@@ -97,16 +97,21 @@ pub fn code128_modules(data: &str) -> Result<Vec<u8>, String> {
     Ok(Code128::new(format!("\u{0181}{data}")).map_err(|e| format!("Code 128: {e}"))?.encode())
 }
 
-fn qr(data: &str, ec: EcLevel) -> Result<Bitmap, String> {
+/// The symbol itself: how many modules across, and which are dark, row by row.
+pub(super) fn qr_modules(data: &str, ec: EcLevel) -> Result<(usize, Vec<bool>), String> {
     let code = QrCode::with_error_correction_level(data.as_bytes(), ec.qr()).map_err(|e| format!("QR: {e}"))?;
-    let n = code.width();
+    Ok((code.width(), code.to_colors().into_iter().map(|c| c == Color::Dark).collect()))
+}
+
+fn qr(data: &str, ec: EcLevel) -> Result<Bitmap, String> {
+    let (n, dark) = qr_modules(data, ec)?;
     let scale = ((WIDTH_DOTS - 2 * QUIET) / n).max(1);
     let side = n * scale;
     let height = side + 2 * QUIET;
     let left = (WIDTH_DOTS.saturating_sub(side)) / 2;
     let mut out = Bitmap::blank(height);
-    for (i, c) in code.to_colors().into_iter().enumerate() {
-        if c == Color::Dark {
+    for (i, on) in dark.into_iter().enumerate() {
+        if on {
             let (mx, my) = (i % n, i / n);
             for dy in 0..scale {
                 for dx in 0..scale {

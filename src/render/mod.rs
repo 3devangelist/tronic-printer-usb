@@ -2,6 +2,7 @@
 //! preview shows and everything the printer gets comes out of this module, so what you see is
 //! what you print.
 
+pub mod attach;
 mod codes;
 pub mod draw;
 mod frame;
@@ -9,9 +10,11 @@ mod dither;
 pub mod label;
 mod picture;
 pub mod presets;
+pub mod rich;
 pub mod svg;
 mod text;
 mod theme;
+pub mod ticket;
 
 pub use codes::{CodeKind, CodeOpts, EcLevel, code, code128_modules};
 pub use frame::FrameId;

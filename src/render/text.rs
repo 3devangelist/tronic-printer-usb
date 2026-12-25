@@ -189,6 +189,18 @@ pub enum Align {
     Right,
 }
 
+impl Align {
+    /// By the name a job uses.
+    pub fn by_id(id: &str) -> Option<Align> {
+        Some(match id.trim().to_ascii_lowercase().as_str() {
+            "left" => Align::Left,
+            "center" | "centre" => Align::Center,
+            "right" => Align::Right,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextOpts {
     /// Glyph height in dots (203 dpi: 32 dots is about 4 mm).
@@ -404,6 +416,14 @@ pub fn record_drawn(on: bool) {
 /// The strings drawn since the last call.
 pub fn take_drawn() -> Vec<String> {
     DRAWN.with(|d| d.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// How wide the longest word of `text` is set, in dots, counted the way the layout does (each
+/// letter takes a whole number of dots).
+pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32) -> Result<f32, String> {
+    let font = font(choice)?;
+    let width = |word: &str| word.chars().map(|c| font.metrics(c, px).advance_width.ceil()).sum::<f32>();
+    Ok(text.split_whitespace().map(width).fold(0.0, f32::max))
 }
 
 /// Text wrapped to `width` dots. An empty string is an error so the UI can say so.

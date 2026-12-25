@@ -10,7 +10,26 @@
 //! The text to print…
 //! ```
 //!
-//! Settings are `key=value` lines up to the first blank line; the rest is the body. This file is
+//! Settings are `key=value` lines up to the first blank line; the rest is the body.
+//!
+//! A text job may carry paragraphs with their own look instead of a body, and any job that prints
+//! may carry a QR code to join to the ticket. Both are ordinary settings, numbered from 1:
+//!
+//! ```text
+//! kind=text
+//! para.1.text=HELLO WORLD
+//! para.1.font=impact
+//! para.1.size=24
+//! para.1.invert=true
+//! para.2.text=Ana
+//! qr_type=link
+//! qr_data=example.com
+//! qr_position=below
+//! ```
+//!
+//! In the texts of these settings a new line is written `\n` and a backslash `\\`, because a setting
+//! is one line. [`Job::paragraph`] and [`Job::qr_code`] write them, [`Job::paragraphs`] and
+//! [`Job::qr`] read them back. This file is
 //! shared by the app (which parses jobs) and the `tronic-mcp` / `tronic-print` programs (which
 //! encode them), so it uses nothing but `std`.
 
@@ -91,6 +110,12 @@ pub const THEMES: &[(&str, &str, &str)] = &[
     ("label-meeting", "when,with", "An appointment reminder with a clock: the day and time, and who with"),
 ];
 
+/// The font ids as the clients see them. The app's `FontChoice` is the source of truth; a test keeps
+/// this list in step with it.
+pub const FONTS: [&str; 15] = [
+    "sans", "bold", "mono", "serif", "script", "old-english", "stencil", "impact", "playbill", "typewriter", "chancery", "papyrus", "ocr", "marker", "symbols",
+];
+
 /// What a job asks for: print one kind of thing, or ask about the printer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JobKind {
@@ -144,8 +169,79 @@ impl std::fmt::Display for JobKind {
 /// typeface cannot change what kind of job this is.
 const RESERVED: [&str; 8] = ["kind", "body", "theme", "size", "align", "invert", "copies", "density"];
 
+/// The settings of the paragraphs and of the joined QR code start with these. A theme never sees them.
+const PARAGRAPH_PREFIX: &str = "para.";
+const QR_PREFIX: &str = "qr_";
+
 pub fn is_reserved(key: &str) -> bool {
-    RESERVED.contains(&key.trim())
+    let key = key.trim();
+    RESERVED.contains(&key) || key.starts_with(PARAGRAPH_PREFIX) || key.starts_with(QR_PREFIX)
+}
+
+/// One paragraph of a text job, as the caller wrote it: the app checks the values. An empty string
+/// means "not said".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphSpec {
+    /// May hold several lines. Empty, it leaves a blank line.
+    pub text: String,
+    /// A font id: sans (default), bold, mono, serif, script, old-english, stencil, impact…
+    pub font: String,
+    /// Points, 5 to 96, or small, medium (default), large, xl.
+    pub size: String,
+    /// left (default), center or right.
+    pub align: String,
+    pub bold: bool,
+    /// White on a black band.
+    pub invert: bool,
+}
+
+/// A QR code to join to the ticket, as the caller wrote it. An empty string means "not said".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QrSpec {
+    /// text (default), link or wifi.
+    pub kind: String,
+    /// The text or the link.
+    pub data: String,
+    /// For wifi: the network, its password and wpa (default), wep or open.
+    pub ssid: String,
+    pub password: String,
+    pub security: String,
+    pub hidden: bool,
+    /// below (default), above, left or right. Beside only plain text and paragraphs.
+    pub position: String,
+    /// small, medium (default) or large.
+    pub size: String,
+    /// left, center (default) or right, for a code above or below.
+    pub align: String,
+    /// A line printed under the code.
+    pub caption: String,
+}
+
+/// A text as one setting line.
+fn escape(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n").replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+/// The text [`escape`] was given. A backslash before anything else stands for itself.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -188,6 +284,93 @@ impl Job {
     /// The theme fields of the job: every setting that is not one of the app's own.
     pub fn fields(&self) -> BTreeMap<String, String> {
         self.params.iter().filter(|(k, _)| !is_reserved(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// A text setting that is only written when it says something.
+    fn text_setting(self, key: String, value: &str) -> Job {
+        if value.is_empty() { self } else { self.param(&key, escape(value)) }
+    }
+
+    fn flag_setting(self, key: String, on: bool) -> Job {
+        if on { self.param(&key, true) } else { self }
+    }
+
+    fn text_of(&self, key: &str) -> String {
+        self.get(key).map(unescape).unwrap_or_default()
+    }
+
+    /// How many paragraphs the job has: they are numbered from 1 with no hole.
+    fn paragraph_count(&self) -> usize {
+        (1..).take_while(|n| self.has_prefix(&format!("{PARAGRAPH_PREFIX}{n}."))).count()
+    }
+
+    fn has_prefix(&self, prefix: &str) -> bool {
+        self.params.keys().any(|k| k.starts_with(prefix))
+    }
+
+    /// Add a paragraph after the ones already there.
+    pub fn paragraph(self, p: &ParagraphSpec) -> Job {
+        let at = format!("{PARAGRAPH_PREFIX}{}.", self.paragraph_count() + 1);
+        // The text is written even when empty: it is what makes a blank paragraph exist.
+        self.param(&format!("{at}text"), escape(&p.text))
+            .text_setting(format!("{at}font"), &p.font)
+            .text_setting(format!("{at}size"), &p.size)
+            .text_setting(format!("{at}align"), &p.align)
+            .flag_setting(format!("{at}bold"), p.bold)
+            .flag_setting(format!("{at}invert"), p.invert)
+    }
+
+    /// The paragraphs, in order; none for a job whose text is its body.
+    pub fn paragraphs(&self) -> Vec<ParagraphSpec> {
+        (1..=self.paragraph_count())
+            .map(|n| {
+                let key = |name: &str| format!("{PARAGRAPH_PREFIX}{n}.{name}");
+                ParagraphSpec {
+                    text: self.text_of(&key("text")),
+                    font: self.text_of(&key("font")),
+                    size: self.text_of(&key("size")),
+                    align: self.text_of(&key("align")),
+                    bold: self.flag(&key("bold")),
+                    invert: self.flag(&key("invert")),
+                }
+            })
+            .collect()
+    }
+
+    /// Join a QR code to the ticket. (A job that only prints a code is the `code` kind.)
+    pub fn qr_code(self, qr: &QrSpec) -> Job {
+        let key = |name: &str| format!("{QR_PREFIX}{name}");
+        // Written even when empty, so that a code with nothing in it is refused and not forgotten.
+        self.param(&key("data"), escape(&qr.data))
+            .text_setting(key("type"), &qr.kind)
+            .text_setting(key("ssid"), &qr.ssid)
+            .text_setting(key("password"), &qr.password)
+            .text_setting(key("security"), &qr.security)
+            .flag_setting(key("hidden"), qr.hidden)
+            .text_setting(key("position"), &qr.position)
+            .text_setting(key("size"), &qr.size)
+            .text_setting(key("align"), &qr.align)
+            .text_setting(key("caption"), &qr.caption)
+    }
+
+    /// The code to join to the ticket, when the job has one.
+    pub fn qr(&self) -> Option<QrSpec> {
+        if !self.has_prefix(QR_PREFIX) {
+            return None;
+        }
+        let text = |name: &str| self.text_of(&format!("{QR_PREFIX}{name}"));
+        Some(QrSpec {
+            kind: text("type"),
+            data: text("data"),
+            ssid: text("ssid"),
+            password: text("password"),
+            security: text("security"),
+            hidden: self.flag(&format!("{QR_PREFIX}hidden")),
+            position: text("position"),
+            size: text("size"),
+            align: text("align"),
+            caption: text("caption"),
+        })
     }
 
     pub fn encode(&self) -> String {
@@ -287,5 +470,37 @@ mod tests {
         assert!(fields.get("theme").is_none() && fields.get("copies").is_none());
         // The banner theme picks its typeface from a field called `font`: it must survive.
         assert_eq!(Job::new("text").param("font", "mono").fields().get("font").map(String::as_str), Some("mono"));
+    }
+
+    #[test]
+    fn paragraphs_and_a_code_survive_the_trip() {
+        let list = vec![
+            ParagraphSpec { text: "HELLO\nWORLD".into(), font: "impact".into(), size: "24".into(), align: "center".into(), bold: false, invert: true },
+            ParagraphSpec::default(),
+            ParagraphSpec { text: r"C:\new = \\nas\n".into(), bold: true, ..ParagraphSpec::default() },
+        ];
+        let qr = QrSpec { kind: "wifi".into(), ssid: "Home; 2".into(), password: r"a\nb=c ".into(), hidden: true, position: "left".into(), ..QrSpec::default() };
+        let mut job = Job::new("text").param("copies", 2);
+        for p in &list {
+            job = job.paragraph(p);
+        }
+        let back = Job::parse(&job.qr_code(&qr).encode()).unwrap();
+        assert_eq!(back.paragraphs(), list);
+        assert_eq!(back.qr(), Some(qr));
+        assert_eq!((back.get("copies"), back.body.as_str()), (Some("2"), ""));
+        assert!(back.fields().is_empty(), "none of it is offered to a theme");
+    }
+
+    #[test]
+    fn paragraphs_stay_in_order_past_nine_and_an_old_job_has_none() {
+        let mut job = Job::new("text");
+        for n in 1..=12 {
+            job = job.paragraph(&ParagraphSpec { text: n.to_string(), ..ParagraphSpec::default() });
+        }
+        let read: Vec<String> = Job::parse(&job.encode()).unwrap().paragraphs().into_iter().map(|p| p.text).collect();
+        assert_eq!(read, (1..=12).map(|n| n.to_string()).collect::<Vec<_>>());
+        let old = Job::parse("kind=text\nfont=mono\nstore=SHOP\n\nhi").unwrap();
+        assert!(old.paragraphs().is_empty() && old.qr().is_none());
+        assert_eq!(old.fields().len(), 2);
     }
 }
