@@ -1,60 +1,188 @@
 name: CI
 
-# Build and test on the three systems the app supports. Nothing is published here: releases are
-# made by release.yml.
-#
-# Runs are rare on purpose. We commit straight to main, so a push starts nothing: the matrix is
-# for a pull request, or for a release candidate checked by hand with `gh workflow run CI` (or
-# the Actions tab, "Run workflow").
+# Windows comes first: that is where this fork prints over USB.
+# "Build and package" makes the downloads (portable zip and installer) and "Tests" runs next to it,
+# so a failing test never hides a build that worked. Nothing is released here: see release.yml.
 on:
+  push:
+    branches: [usb]
   pull_request:
-    # Only changes that cannot make a build or a test fail. `themes/examples/*.json` are loaded
-    # at run time, not compiled, but a test draws them and fails on a broken one, so they are
-    # NOT ignored. `run/` is git-ignored, so it never turns up in a diff either.
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-  # The manual "Run workflow" button.
   workflow_dispatch:
 
-# A newer run of the same branch cancels the older one instead of letting runs stack up.
+# A newer run of the same branch cancels the older one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
+# Rust and Inno Setup come with the runner image. Actions are pinned to a commit; the comment is
+# the release that commit belongs to.
 jobs:
   build:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: Build and package
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # Baked into the app: where to look for updates (src/update.rs).
+      TRONIC_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The app shows its commit count (build.rs).
+          fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust version
+        run: rustc -vV
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
 
-      # btleplug talks to BlueZ through libdbus; the build finds it with pkg-config.
-      # Rune's xkbcommon crate links `-lxkbcommon` (it is not dlopened, whatever the header
-      # says), so the headers and the .so have to be there before the linker runs. The X11,
-      # Wayland and Vulkan libraries are dlopened by winit, wgpu and ash, and are not needed to
-      # link or to run these tests. The fonts are for the text tests: the renderer asks the
-      # system for its faces (see src/render/text.rs), and a bare Ubuntu image only has DejaVu
-      # and Liberation.
-      - name: Install system packages (Linux)
-        if: runner.os == 'Linux'
+      - name: Build
+        id: build
+        run: cargo build --release --bins
+
+      # Cargo.toml can change on a PC without Rust: this is the lock file to commit afterwards.
+      # Kept even when the code does not compile, as long as the dependencies were resolved.
+      - name: Keep Cargo.lock
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
+          archive: false
+          overwrite: true
+
+      - name: Gather the programs
+        shell: pwsh
+        run: .\installer\package.ps1 -Step Folder
+
+      - name: Upload the programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TronicPrinterUSB-windows
+          path: installer/Output/TronicPrinterUSB/
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Portable zip
+        shell: pwsh
+        run: .\installer\package.ps1 -Step Portable
+
+      # archive: false = the file itself is the download, not a zip inside a zip.
+      - name: Upload the portable zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: installer/Output/TronicPrinterUSB-*-portable.zip
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Installer
+        shell: pwsh
+        run: .\installer\package.ps1 -Step Installer
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: installer/Output/TronicPrinterUSB-Setup-*.exe
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      # No printer and no window needed: the stdio server has to start and list its tools.
+      - name: MCP server answers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ask = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+          $answer = $ask | .\target\release\tronic-mcp.exe
+          $names = ($answer | ConvertFrom-Json).result.tools.name
+          "Tools: $($names -join ', ')"
+          foreach ($tool in 'print_text', 'print_code', 'print_image', 'printer_status') {
+            if ($names -notcontains $tool) { throw "tronic-mcp does not list $tool" }
+          }
+
+      # Pictures of the window drawn by the app itself. The runner has no graphics card; Windows'
+      # software renderer (WARP) may do. A failure here is only a missing picture.
+      - name: Snapshots
+        id: snaps
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          RUNE_GPU_LOG: "1"
+        run: |
+          New-Item -ItemType Directory -Force snaps | Out-Null
+          $exe = (Resolve-Path target\release\tronic-printer.exe).Path
+          foreach ($scene in 'text', 'online', 'printers', 'print', 'qr', 'image', 'theme', 'label-online', 'terminal', 'app-settings') {
+            $png = Join-Path $PWD "snaps\$scene.png"
+            # The app is a window program: PowerShell would not wait for it on its own.
+            $p = Start-Process $exe -ArgumentList '--snap', "`"$png`"", '--scene', $scene -PassThru -RedirectStandardError "snaps\$scene.log"
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); "${scene}: stopped after 60 s"; continue }
+            if (Test-Path $png) { "${scene}: ok" } else { "${scene}: no picture (exit $($p.ExitCode))"; Get-Content "snaps\$scene.log" -Tail 15 }
+          }
+          if (-not (Get-ChildItem snaps -Filter *.png)) { throw 'No snapshot could be drawn' }
+
+      - name: Upload the snapshots
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshots
+          path: snaps/
+          if-no-files-found: ignore
+          overwrite: true
+
+  test:
+    name: Tests
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      # The unit tests of all three programs, with debug checks (integer overflow) on.
+      - name: Test
+        run: cargo test --all-targets --no-fail-fast
+
+  # Linux is planned, not supported yet. This job shows how far the code is; it runs next to the
+  # others and may fail without holding back the Windows files or turning the run red.
+  linux:
+    name: Linux (experimental)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      # Rune links xkbcommon. The fonts are for the text tests: the app uses the system's own.
+      - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev libxkbcommon-dev fonts-dejavu-core fonts-liberation
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev fonts-dejavu-core fonts-liberation
 
       - name: Build
         run: cargo build --all-targets
 
       - name: Test
-        run: cargo test
+        run: cargo test --no-fail-fast
