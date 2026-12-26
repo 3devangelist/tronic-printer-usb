@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use crate::jobspec::{is_reserved, Job, ParagraphSpec, QrSpec, FONTS, THEMES};
+use crate::jobspec::{is_reserved, Job, ParagraphSpec, QrSpec, FONTS, PICTOGRAMS, THEMES};
 use crate::mcp_setup::SERVER_NAME;
 
 /// The MCP revision answered when the client does not ask for one we know.
@@ -63,7 +63,7 @@ pub fn tools() -> Value {
                     "type": "array", "minItems": 1, "maxItems": 40,
                     "description": "Instead of text: paragraphs that each have their own look, like in a word processor. Not with a theme. Neighbours with invert make one black band. A word too long for the line shrinks its paragraph, to half the size at most.",
                     "items": { "type": "object", "required": ["text"], "properties": {
-                        "text": { "type": "string", "description": "New lines are kept; empty leaves a blank line." },
+                        "text": { "type": "string", "description": format!("New lines are kept; empty leaves a blank line. A name between colons, like :heart-fill:, prints a pictogram as a character of the text. Names: {}.", PICTOGRAMS.join(", ")) },
                         "font": { "type": "string", "enum": FONTS, "description": "Default sans." },
                         "size": size.clone(),
                         "align": align.clone(),

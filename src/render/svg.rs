@@ -124,6 +124,65 @@ pub fn icon_source(name: &str) -> Option<&'static str> {
     ICONS.iter().find(|(n, _)| *n == name).map(|(_, source)| *source)
 }
 
+/// A part of a text that may hold pictograms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// The name of one of [`ICONS`].
+    Icon(&'static str),
+}
+
+/// How a pictogram is written inside a text: its name between colons, `:heart-fill:`.
+pub fn icon_token(name: &str) -> String {
+    format!(":{name}:")
+}
+
+/// Cut a text at its pictograms. Colons round anything that is not a pictogram stay text.
+pub fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(open) = text[at..].find(':').map(|i| at + i) {
+        let Some(close) = text[open + 1..].find(':').map(|i| open + 1 + i) else { break };
+        let name = &text[open + 1..close];
+        if let Some((name, _)) = ICONS.iter().find(|(n, _)| *n == name) {
+            if from < open {
+                out.push(Piece::Text(&text[from..open]));
+            }
+            out.push(Piece::Icon(name));
+            from = close + 1;
+            at = from;
+        } else {
+            // The colon that closes nothing may open the next one.
+            at = close;
+        }
+    }
+    if from < text.len() {
+        out.push(Piece::Text(&text[from..]));
+    }
+    out
+}
+
+/// The characters pictograms take while a text is laid out: private ones, that no font means.
+const ICON_CHARS: u32 = 0xE000;
+
+/// The text with one character for each pictogram, as `text::text_at` draws them.
+pub(super) fn with_icon_chars(text: &str) -> String {
+    let char_of = |name: &str| ICONS.iter().position(|(n, _)| *n == name).and_then(|i| char::from_u32(ICON_CHARS + i as u32));
+    let mut out = String::with_capacity(text.len());
+    for piece in pieces(text) {
+        match piece {
+            Piece::Text(t) => out.push_str(t),
+            Piece::Icon(name) => out.extend(char_of(name)),
+        }
+    }
+    out
+}
+
+/// The pictogram a character stands for.
+pub(super) fn icon_of_char(c: char) -> Option<&'static str> {
+    ICONS.get((c as u32).checked_sub(ICON_CHARS)? as usize).map(|(name, _)| *name)
+}
+
 /// Render a vendored icon into a `dots × dots` bitmap. Bootstrap Icons declare a 16 × 16 page;
 /// growing that page to `dots` lets their viewBox scale the shape, the way the icon sheet does.
 /// A name outside [`ICONS`], or a size outside 8..=128, is an error rather than a panic.
@@ -131,6 +190,11 @@ pub fn icon_bitmap(name: &str, dots: u32) -> Result<Bitmap, String> {
     if !(8..=128).contains(&dots) {
         return Err(format!("an icon size must be between 8 and 128 dots, got {dots}"));
     }
+    icon_at(name, dots)
+}
+
+/// [`icon_bitmap`] at any size: a pictogram inside a text is as big as its letters.
+pub(super) fn icon_at(name: &str, dots: u32) -> Result<Bitmap, String> {
     let source = icon_source(name).ok_or_else(|| format!("unknown icon: {name}"))?;
     let scaled = source.replacen("width=\"16\" height=\"16\"", &format!("width=\"{dots}\" height=\"{dots}\""), 1);
     render_svg(&scaled, dots, dots)

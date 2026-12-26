@@ -679,24 +679,18 @@ fn font_picker(s: &App) -> El {
 /// only dress a plain sheet; a themed ticket draws its own type, so its line is a reminder of
 /// what the theme is for instead. The profile picture a theme asks for (the tweet) rides along.
 ///
-/// On a sheet styled line by line the same controls work on the picked line. The font list comes
+/// The controls work on the picked lines of the sheet. The font list comes
 /// last: it is the tall one, and the short controls must not hide under it.
 fn text_settings(s: &App) -> El {
     let o = s.pen();
     let mut out = row().w_full().gap(STRIP_GAP).center_y().flex_wrap();
     if s.theme == Theme::Plain {
-        let size_ix = [22.0, 32.0, 48.0, 72.0].iter().position(|p| *p == o.px).unwrap_or(1);
         let align_ix = [Align::Left, Align::Center, Align::Right].iter().position(|a| *a == o.align).unwrap_or(0);
-        out = out.child(rich::lines_section(s));
-        out = if s.styles_lines() {
-            out.child(rich::size_stepper(s)).child(strip_switch("Bold", o.bold, |s: &mut App| s.restyle(|p| p.bold = !p.bold)))
-        } else {
-            out.child(strip_item(
-                "Size",
-                choice_fit(&["S", "M", "L", "XL"], Some(size_ix), |s, i| s.restyle(|p| p.px = [22.0, 32.0, 48.0, 72.0][i])),
-                true,
-            ))
-        };
+        // The pictograms sit by the lines: a press puts one where the caret is.
+        out = out.child(rich::lines_section(s)).child(pictogram_section(s)).child(rich::size_stepper(s)).child(strip_switch("Bold", o.bold, |s: &mut App| {
+            let bold = !s.pen().bold;
+            s.restyle(|p| p.bold = bold);
+        }));
         out = out
             .child(strip_item(
                 "Align",
@@ -720,8 +714,8 @@ fn text_settings(s: &App) -> El {
 /// removes every pictogram, then every vendored icon in alphabetical order, each a small paper
 /// swatch with its preview fitted in. Promoting the last-picked chip keeps its coral border in the
 /// first line however far down the list it sits. The icon's name is the tooltip, not a visible
-/// caption. A press *adds* that pictogram to the ticket — `add_icon` appends a placement and
-/// touches the app, so the preview rebuilds on the next frame.
+/// caption. A press *adds* that pictogram (`put_icon`): on a plain sheet as a character of the line
+/// being typed, on a theme as a placement to drag.
 ///
 /// With forty-two icons the chips wrap onto five lines. They live in a viewport fixed at three
 /// lines (80 pt): the overflow scrolls instead of growing the card, so adding an icon no longer
@@ -739,7 +733,7 @@ fn pictogram_section(s: &App) -> El {
     let mut tiles = row().w_full().gap(ICON_CHIP_GAP).flex_wrap();
 
     // The first chip removes every pictogram. A small close cross stands in for the icon preview.
-    let none_on = chosen.is_empty();
+    let none_on = chosen.is_empty() && !s.has_icons();
     tiles = tiles.child(
         el()
             .size(ICON_CHIP, ICON_CHIP)
@@ -755,10 +749,7 @@ fn pictogram_section(s: &App) -> El {
                 "Remove all pictograms".to_string(),
                 Some("Remove all pictograms".to_string()),
                 ICON_CHIP, ICON_CHIP, (ICON_PITCH, ICON_PITCH),
-                |s: &mut App| {
-                    s.placements.clear();
-                    s.set_icon("");
-                },
+                |s: &mut App| s.clear_icons(),
             )),
     );
 
@@ -794,7 +785,7 @@ fn pictogram_section(s: &App) -> El {
         chip = chip.child(hit_area(
             format!("icon-{name}"), name.to_string(), Some(name.to_string()),
             ICON_CHIP, ICON_CHIP, (ICON_PITCH, ICON_PITCH),
-            move |s: &mut App| s.add_icon(name),
+            move |s: &mut App| s.put_icon(name),
         ));
         tiles = tiles.child(chip);
     }
@@ -1302,7 +1293,11 @@ fn settings_strip(s: &App) -> El {
             if let Some(pick) = frame_picker(s) {
                 out = out.child(pick);
             }
-            out.child(pictogram_section(s)).child(preset_section(s))
+            // On a plain sheet the pictograms are up by the lines they are written in.
+            if s.theme != Theme::Plain {
+                out = out.child(pictogram_section(s));
+            }
+            out.child(preset_section(s))
         },
         Mode::Image => image_settings(s),
         Mode::Codes => code_settings(s),

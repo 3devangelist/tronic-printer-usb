@@ -52,8 +52,8 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
             let (bx, by, bw, bh) = outline_rect(x, y, w, h, full);
             // Nothing on the paper yet: the frame is easier to see and says what it is for.
             let blank = s.shows_blank_sheet();
-            // A line with its own look is typed in the settings column, among its controls: a press
-            // on the paper picks it there, and the picked one keeps its frame lit.
+            // A line of the plain sheet is typed in the settings column, among its controls: a press
+            // on the paper picks it there, and the picked ones keep their frame lit.
             if let Some(line) = line_of(&r.key) {
                 layer = layer.child(
                     el().key(format!("outline-{}", r.key))
@@ -62,12 +62,13 @@ pub(crate) fn write_layer(s: &App, full: f32, turned: bool) -> El {
                         .absolute(bx, by)
                         .size(bw, bh)
                         .radius(7.0)
-                        .border(1.5, coral().alpha(if line == s.line_at { 0.6 } else { 0.12 }))
+                        .border(1.5, coral().alpha(if s.lines.get(line).is_some_and(|l| l.picked) { 0.6 } else { 0.12 }))
                         .hover(coral().alpha(HOVER))
                         .children(blank.then(invitation))
                         .on_press_tx(move |s: &mut App, tx| {
                             s.right_open = Some(RightSection::Theme);
-                            s.pick_line(line);
+                            let m = tx.mods();
+                            s.press_line(line, m.shift, m.cmd || m.ctrl);
                             tx.scroll_into_view(format!("text-line-{line}"));
                         }),
                 );

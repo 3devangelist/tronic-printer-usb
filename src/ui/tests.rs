@@ -2189,7 +2189,7 @@ fn press_key(rt: &mut rune::Runtime<App>, key: &str) {
 
 fn three_lines(s: &mut App) {
     s.text = rune::TextEdit::new("HELLO WORLD\nmy name is\nAlex");
-    s.toggle_lines();
+    s.sync_lines();
 }
 
 #[test]
@@ -2236,6 +2236,37 @@ fn a_line_is_picked_in_the_list_or_on_the_paper_and_the_controls_follow_it() {
     assert_eq!((rt.state.lines.len(), rt.state.line_at), (2, 0));
     press_key(&mut rt, "line-add");
     assert_eq!((rt.state.lines.len(), rt.state.line_at), (3, 1));
+}
+
+#[test]
+fn the_controls_change_every_picked_line() {
+    let mut rt = window(1140.0, 940.0, three_lines);
+    let sizes = |rt: &rune::Runtime<App>| rt.state.lines.iter().map(|l| l.pen.points()).collect::<Vec<_>>();
+    let before = sizes(&rt);
+    press_key(&mut rt, "line-all");
+    assert!(rt.state.all_lines_picked());
+    press_key(&mut rt, "size-up");
+    assert!(sizes(&rt).iter().zip(&before).all(|(now, was)| now > was), "all of them grow");
+    press_key(&mut rt, "line-all");
+    assert_eq!(rt.state.lines.iter().filter(|l| l.picked).count(), 1, "and back to one");
+}
+
+#[test]
+fn a_pictogram_goes_where_the_caret_is_and_typing_goes_on() {
+    let mut rt = window(1140.0, 940.0, |s| {
+        s.text = rune::TextEdit::new("I  tea");
+        s.pick_line(0);
+        s.lines[0].text.set_caret(2);
+    });
+    // The picker scrolls: this one is in its first line.
+    press_key(&mut rt, "icon-balloon-fill");
+    assert_eq!(rt.state.lines[0].words(), "I :balloon-fill: tea");
+    assert_eq!(rt.state.text.display().0, "I :balloon-fill: tea", "the sheet's text says it too");
+    assert!(rt.state.placements.is_empty(), "nothing is pinned over the ticket");
+    assert!(rt.state.lines[0].text.focused, "the line keeps the keyboard");
+    rt.key(rune::KeyEvent { key: rune::Key::Backspace, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lines[0].words(), "I  tea", "one Backspace takes the whole pictogram out");
 }
 
 #[test]

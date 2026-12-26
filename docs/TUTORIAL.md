@@ -36,13 +36,17 @@ Install it, or extract the portable version ([where to download](../README.md#do
 ### 3. Your first label
 
 1. On the left, choose **Text**, and the **Plain** ticket.
-2. Click the paper in the middle and type, for example, `Hello`.
+2. Click the paper in the middle and type, for example, `Hello`. You write in the list of lines on the
+   right; **Enter** starts a new line.
 3. On the right, in **Theme settings**, choose the font, the size and the alignment.
 
 The paper on the screen shows what will be printed.
 
-- **A different font on each line:** turn on **Style each line**, click a line and choose its font, size,
-  bold, alignment or black background.
+- **A different font on each line:** click a line and choose its font, size, bold, alignment or black
+  background.
+- **Several lines at once:** hold **Shift** or **Ctrl** and click more lines, or press **All lines**.
+- **A pictogram in the text:** put the cursor where you want it and click the pictogram. It behaves like a
+  letter: it takes the size, the alignment and the black background of its line, and Backspace deletes it.
 - **A QR code on the same label:** turn on the **QR code** card and type a text, a link or a Wi-Fi network.
   For a code on its own, choose **Codes** on the left.
 
@@ -127,14 +131,19 @@ Instala-a, ou extrai a versão portátil ([onde descarregar](../README.md#descar
 ### 3. A primeira etiqueta
 
 1. À esquerda, escolhe **Text** (texto) e o modelo **Plain** (simples).
-2. Clica no papel, ao centro, e escreve, por exemplo, `Olá`.
+2. Clica no papel, ao centro, e escreve, por exemplo, `Olá`. Escreves na lista de linhas à direita;
+   **Enter** começa outra linha.
 3. À direita, em **Theme settings**, escolhe a fonte (**Font**), o tamanho (**Size**) e o alinhamento
    (**Align**).
 
 O papel no ecrã mostra o que vai ser impresso.
 
-- **Uma fonte diferente em cada linha:** liga **Style each line**, clica numa linha e escolhe a fonte, o
-  tamanho, o negrito, o alinhamento ou o fundo preto dela.
+- **Uma fonte diferente em cada linha:** clica numa linha e escolhe a fonte, o tamanho, o negrito, o
+  alinhamento ou o fundo preto dela.
+- **Várias linhas de uma vez:** mantém **Shift** ou **Ctrl** premido e clica em mais linhas, ou carrega em
+  **All lines** (todas as linhas).
+- **Um pictograma no meio do texto:** põe o cursor no sítio e clica no pictograma. Comporta-se como uma
+  letra: segue o tamanho, o alinhamento e o fundo preto da linha, e apaga-se com a tecla de apagar.
 - **Um código QR na mesma etiqueta:** liga o cartão **QR code** e escreve um texto, uma ligação ou uma rede
   Wi-Fi. Para um código sozinho, escolhe **Codes** à esquerda.
 

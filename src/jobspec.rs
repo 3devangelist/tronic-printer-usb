@@ -115,6 +115,16 @@ pub const THEMES: &[(&str, &str, &str)] = &[
 pub const FONTS: [&str; 15] = [
     "sans", "bold", "mono", "serif", "script", "old-english", "stencil", "impact", "playbill", "typewriter", "chancery", "papyrus", "ocr", "marker", "symbols",
 ];
+/// The pictograms a paragraph may hold, written `:name:` (the same list as `render::svg::ICONS`).
+pub const PICTOGRAMS: [&str; 42] = [
+    "airplane-fill", "arrow-right-circle", "balloon-fill", "book-half", "bug-fill", "cake2",
+    "camera-fill", "check-circle", "clock", "controller", "cookie", "cup-hot-fill",
+    "cup-straw", "dice-5", "egg-fried", "emoji-dizzy", "emoji-heart-eyes", "emoji-laughing",
+    "emoji-smile", "emoji-sunglasses", "envelope-fill", "exclamation-triangle-fill", "fire", "flower1",
+    "gift-fill", "hand-thumbs-up-fill", "headphones", "heart-fill", "house-fill", "lightning-charge-fill",
+    "moon-fill", "music-note-beamed", "piggy-bank-fill", "robot", "rocket-takeoff-fill", "scissors",
+    "snow", "star-fill", "sun-fill", "tag-fill", "trash-fill", "x-circle",
+];
 
 /// What a job asks for: print one kind of thing, or ask about the printer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

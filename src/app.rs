@@ -265,10 +265,11 @@ pub struct App {
     pub space_after: u8,
     pub text: TextEdit,
     pub text_opts: TextOpts,
-    /// The plain sheet is written line by line, each with its own look, instead of all at once in
-    /// `text`. The lines stay here while it is off (see `sticker`).
-    pub lines_on: bool,
+    /// The lines of the plain sheet, each with its own look. `text` says the same words (see
+    /// [`App::sync_lines`]); the lines stay here while a theme is picked.
     pub lines: Vec<sticker::Line>,
+    /// The words the lines and `text` last agreed on: it tells which of the two changed.
+    pub lines_seen: String,
     /// The picked line: the one being typed, and the one the type controls change.
     pub line_at: usize,
     /// The QR code to join to the ticket, as filled in on its card.
@@ -422,8 +423,8 @@ impl Default for App {
             space_after: 0,
             text: TextEdit::new(""),
             text_opts: TextOpts::default(),
-            lines_on: false,
-            lines: Vec::new(),
+            lines_seen: String::new(),
+            lines: vec![sticker::Line { picked: true, ..sticker::Line::new("", sticker::Pen::of(&TextOpts::default())) }],
             line_at: 0,
             qr: sticker::QrCard::default(),
             qr_error: None,
@@ -824,6 +825,7 @@ impl App {
     /// the Receipt's item list cannot land on a Wanted poster. Plain is the exception: its body
     /// is always empty so plain tickets show the user's own text.
     pub fn set_theme(&mut self, theme: Theme) {
+        self.sync_lines();
         let body = self.text.display().0.to_string();
         if !body.trim().is_empty() {
             // What was left on the theme we are leaving stays there, keyed by its id. An emptied
@@ -847,7 +849,6 @@ impl App {
         self.qr = sticker::QrCard::default();
         if self.styles_lines() {
             self.lines.clear();
-            self.lines_on = false;
         }
         self.theme_edits.clear();
         self.theme_bodies.remove(self.theme.id());
@@ -899,6 +900,7 @@ impl App {
             return;
         }
         self.error = None;
+        self.sync_lines();
         let preset = settings::TicketPreset {
             name: name.to_string(),
             theme: self.theme.id().to_string(),
@@ -1043,6 +1045,7 @@ impl App {
     /// Rebuild the composed bitmap and its preview picture.
     pub fn refresh(&mut self) {
         self.dirty = false;
+        self.sync_lines();
         // Any ticket can be written on in the preview: it says where its writable parts are (the
         // text, each field), and a silly form being typed on is drawn blank there (the others
         // are covered by the text box instead). Drawn once: when nothing is being typed on,
@@ -1105,13 +1108,7 @@ impl App {
         let blank_code = self.mode == Mode::Codes && self.code_text.display().0.trim().is_empty();
         if blank_plain || blank_code {
             if let Ok(sheet) = &self.composed {
-                let key = if blank_code {
-                    "_code".to_string()
-                } else if self.styles_lines() {
-                    format!("{}{}", sticker::LINE_KEY, self.line_at)
-                } else {
-                    "body".to_string()
-                };
+                let key = if blank_code { "_code".to_string() } else { format!("{}{}", sticker::LINE_KEY, self.line_at) };
                 self.regions.push(render::Region { key, x0: 0, x1: protocol::WIDTH_DOTS, y0: 0, y1: sheet.height });
             }
         }
@@ -2140,7 +2137,9 @@ impl App {
         self.text = TextEdit::new(s.text);
         self.text_opts.font = if s.mono { FontChoice::Mono } else { FontChoice::Sans };
         self.text_opts.px = if s.mono { 22.0 } else { 32.0 };
-        self.lines_on = false;
+        if self.styles_lines() {
+            self.lines.clear();
+        }
         self.mode = Mode::Text;
         self.touch();
     }

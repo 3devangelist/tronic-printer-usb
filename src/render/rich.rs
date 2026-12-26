@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use super::attach::{self, Attached, QrAttach};
 use super::draw;
+use super::svg;
 use super::text::{self, Align, FontChoice, TextOpts};
 use crate::jobspec::ParagraphSpec;
 use crate::protocol::Bitmap;
@@ -51,7 +52,7 @@ pub fn size_by_name(name: &str) -> Option<f32> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
-    /// May hold several lines. A blank paragraph leaves the height of one line.
+    /// May hold several lines, and pictograms by name, like `:heart-fill:`. A blank paragraph leaves the height of one line.
     pub text: String,
     pub font: FontChoice,
     /// Letter size in dots, like [`TextOpts::px`] (see [`points_to_dots`]).
@@ -105,8 +106,10 @@ impl Paragraph {
             (true, f) if f != FontChoice::Bold => (f, ((asked / 28.0).round() as usize).clamp(1, 6)),
             (_, f) => (f, 0),
         };
-        let px = fit_words(&self.text, font, asked, width as f32 - 2.0 * MARGIN_X)?;
-        let once = text::text_at(width, &self.text, TextOpts { px, font, align: self.align, margin_x: MARGIN_X, margin_y: 0.0, ..TextOpts::default() })?;
+        // Pictograms are characters of the line: same size, same alignment, same band.
+        let words = svg::with_icon_chars(&self.text);
+        let px = fit_words(&words, font, asked, width as f32 - 2.0 * MARGIN_X)?;
+        let once = text::text_at(width, &words, TextOpts { px, font, align: self.align, margin_x: MARGIN_X, margin_y: 0.0, ..TextOpts::default() })?;
         let mut out = once.clone();
         for dx in 1..=strikes {
             draw::or_at(&mut out, &once, dx as i32, 0);
@@ -307,6 +310,33 @@ mod tests {
     #[test]
     fn the_client_list_of_fonts_matches_the_real_ones() {
         assert_eq!(crate::jobspec::FONTS, FontChoice::ALL.map(FontChoice::id));
+        assert_eq!(crate::jobspec::PICTOGRAMS.to_vec(), svg::ICONS.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_pictogram_is_a_character_of_its_line() {
+        let base = Paragraph { px: 48.0, ..Paragraph::new("I :heart-fill: tea") };
+        let draw = |p: &Paragraph| paragraphs(WIDTH_DOTS, std::slice::from_ref(p)).unwrap();
+        let with = draw(&base);
+        let without = draw(&Paragraph { text: "I  tea".into(), ..base.clone() });
+        assert_eq!(with.height, without.height, "it does not push the lines apart");
+        assert!(ink(&with) > ink(&without) + 300, "the heart is on the paper");
+        let alone = |p: Paragraph| draw::ink_box(&draw(&Paragraph { text: ":heart-fill:".into(), ..p })).unwrap();
+        let (left, right) = (alone(base.clone()), alone(Paragraph { align: Align::Right, ..base.clone() }));
+        assert!(right.0 > left.0 + 200, "it follows the alignment: {left:?} {right:?}");
+        let small = ink(&draw(&Paragraph { text: ":heart-fill:".into(), px: 24.0, ..base.clone() }));
+        assert!(ink(&draw(&Paragraph { text: ":heart-fill:".into(), ..base.clone() })) > 2 * small, "and the size of the letters");
+        let band = draw(&Paragraph { invert: true, ..base.clone() });
+        assert_eq!(band, negative(&with), "white on a black band");
+        // They wrap like words, and shrink with a long one only as words do.
+        let many = Paragraph { text: vec![":star-fill:"; 20].join(" "), ..base.clone() };
+        assert!(draw(&many).height > 2 * with.height);
+        assert!(draw(&Paragraph { text: ":star-fill:".repeat(20), ..base.clone() }).height > with.height, "a run with no spaces wraps too");
+        // Only the names of pictograms count: a time, a link or a wrong name prints as written.
+        for plain in ["10:30:15", "http://a.b:80", ":nothing:"] {
+            assert_eq!(svg::pieces(plain), [svg::Piece::Text(plain)]);
+        }
+        assert_eq!(svg::pieces("a::fire:"), [svg::Piece::Text("a:"), svg::Piece::Icon("fire")]);
     }
 
     #[test]

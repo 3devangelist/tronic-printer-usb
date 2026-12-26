@@ -123,7 +123,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force snaps | Out-Null
           $exe = (Resolve-Path target\release\tronic-printer.exe).Path
-          foreach ($scene in 'text', 'label-lines', 'label-qr', 'online', 'waiting', 'waiting-cable', 'waiting-asleep', 'error', 'printing', 'qr', 'image', 'theme', 'terminal', 'app-settings') {
+          foreach ($scene in 'text', 'icon', 'label-lines', 'label-qr', 'online', 'waiting', 'waiting-cable', 'waiting-asleep', 'error', 'printing', 'qr', 'image', 'theme', 'terminal', 'app-settings') {
             $png = Join-Path $PWD "snaps\$scene.png"
             # The app is a window program: PowerShell would not wait for it on its own.
             $p = Start-Process $exe -ArgumentList '--snap', "`"$png`"", '--scene', $scene -PassThru -RedirectStandardError "snaps\$scene.log"

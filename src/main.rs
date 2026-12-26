@@ -327,7 +327,6 @@ fn scene_label_lines(s: &mut App) {
     scene_online(s);
     s.set_theme(render::Theme::Plain);
     s.text = rune::TextEdit::new("HELLO WORLD\nmy name is\nAlex");
-    s.toggle_lines();
     for (i, (font, points)) in [(Impact, 26.0), (Sans, 13.0), (Script, 44.0)].into_iter().enumerate() {
         s.pick_line(i);
         s.restyle(|p| {
@@ -352,17 +351,19 @@ fn scene_label_qr(s: &mut App) {
     s.refresh();
 }
 
-/// Two pictograms on a composed Plain ticket, with the Theme settings card beside it. The right
-/// panel is always built in Text mode and starts open on Theme, so the pictogram chips — with the
-/// chosen one lit coral — are already on screen; the left drawer only folds the gallery rail.
+/// Pictograms written among the letters of a plain sheet, with every line picked: they follow the
+/// size, the alignment and the black band of their line.
 fn scene_icon(s: &mut App) {
     scene_online(s);
     s.set_theme(render::Theme::Plain);
-    s.text = rune::TextEdit::new("Bonjour, la maison.");
-    s.add_icon("heart-fill");
-    s.add_icon("star-fill");
-    s.move_icon(1, 200, 0);
-    // `with_icon` adds the pictogram row in `refresh`, which a single headless frame may skip.
+    s.text = rune::TextEdit::new("Coffee :cup-hot-fill:\nI :heart-fill: Lisboa\n:star-fill: :star-fill: :star-fill:");
+    s.pick_line(2);
+    s.restyle(|p| p.invert = true);
+    s.pick_all_lines();
+    s.restyle(|p| {
+        p.px = render::rich::points_to_dots(22.0);
+        p.align = render::Align::Center;
+    });
     s.refresh();
 }
 

@@ -181,16 +181,16 @@ use crate::voice;
         assert!(sheet.height > render::TEETH, "the paper stands out of the slot");
         app.refresh();
         assert_eq!(app.composed.as_ref().unwrap().height, sheet.height, "the stage shows it");
-        let body = app.regions.iter().find(|r| r.key == "body").expect("the sheet says where to write");
+        let body = app.regions.iter().find(|r| r.key == "line-0").expect("the sheet says where to write");
         assert_eq!((body.x0, body.x1), (0, protocol::WIDTH_DOTS), "the full width is writable");
         assert_eq!((body.y0, body.y1), (0, sheet.height), "and the whole sheet is");
-        // Clicking the sheet starts the text box; one character brings the real rendering back.
-        app.edit_region("body");
-        assert_eq!(app.editing.as_deref(), Some("body"));
-        assert!(app.text.focused);
-        app.text = TextEdit::new("A");
+        // Clicking the sheet starts its first line; one character brings the real rendering back.
+        app.press_line(0, false, false);
+        assert!(app.lines[0].text.focused);
+        app.line_edit_mut(0).insert("A");
         app.refresh();
-        assert_eq!(app.composed.as_ref().unwrap().height, render::text("A", app.text_opts).unwrap().height);
+        assert!(!app.shows_blank_sheet() && app.composed.as_ref().unwrap().height < sheet.height);
+        assert_eq!(app.text.display().0, "A", "the sheet's text follows its lines");
     }
 
     /// Count dots that turned black inside a pictogram-sized box: how we tell where an icon landed.
@@ -1464,7 +1464,8 @@ use crate::voice;
         for theme in Theme::all() {
             // The label themes draw their fields only, never the text box: a tag has room for a
             // few short lines, so `body` is nowhere on the paper. Skip them here.
-            if theme.target() == render::Target::Label {
+            // The plain sheet is written in its lines, in the settings column.
+            if theme.target() == render::Target::Label || theme == Theme::Plain {
                 continue;
             }
             let mut app = App::default();
@@ -2208,7 +2209,7 @@ mod sticker_tests {
     fn badge() -> App {
         let mut app = App::default();
         app.text = TextEdit::new("HELLO\nAlex");
-        app.toggle_lines();
+        app.sync_lines();
         app
     }
 
@@ -2220,9 +2221,8 @@ mod sticker_tests {
     }
 
     #[test]
-    fn styling_lines_keeps_the_words_and_going_back_keeps_the_looks() {
+    fn each_line_keeps_its_look_while_the_words_and_the_theme_change() {
         let mut app = badge();
-        assert!(app.styles_lines());
         assert_eq!(app.lines.len(), 2);
         app.pick_line(1);
         app.restyle(|p| {
@@ -2230,11 +2230,86 @@ mod sticker_tests {
             p.invert = true;
         });
         assert_eq!(app.lines[0].pen.font, FontChoice::Sans, "only the picked line changes");
-        assert_eq!(app.text_opts.font, FontChoice::Sans, "and not the plain sheet");
-        app.toggle_lines();
-        assert_eq!(app.text.display().0, "HELLO\nAlex");
-        app.toggle_lines();
-        assert_eq!(app.lines[1].pen.font, FontChoice::Impact);
+        app.line_edit_mut(1).replace_text("Ana");
+        app.refresh();
+        assert_eq!(app.text.display().0, "HELLO\nAna", "the sheet's text follows its lines");
+        app.set_theme(Theme::Receipt);
+        app.refresh();
+        app.set_theme(Theme::Plain);
+        app.refresh();
+        assert_eq!((app.lines[1].words(), app.lines[1].pen.font), ("Ana".to_string(), FontChoice::Impact), "and the looks come back from a theme");
+        app.text = TextEdit::new("New words");
+        app.refresh();
+        assert_eq!((app.lines.len(), app.lines[0].pen.font), (1, FontChoice::Sans), "a new text starts plain");
+    }
+
+    #[test]
+    fn several_lines_change_together() {
+        let mut app = App::default();
+        app.text = TextEdit::new("a\nb\nc\nd");
+        app.pick_line(1);
+        app.press_line(3, true, false);
+        assert_eq!(app.picked_label(), "lines 2 to 4");
+        app.restyle(|p| p.align = Align::Center);
+        assert_eq!(app.lines.iter().map(|l| l.pen.align == Align::Center).collect::<Vec<_>>(), [false, true, true, true]);
+        app.press_line(2, false, true);
+        assert_eq!(app.picked_label(), "lines 2, 4", "Ctrl takes one out");
+        app.press_line(0, false, false);
+        assert_eq!(app.picked_label(), "line 1", "a plain press picks one again");
+        app.grow_pick(true);
+        app.grow_pick(true);
+        app.grow_pick(false);
+        assert_eq!(app.picked_label(), "lines 1 to 2");
+        app.pick_all_lines();
+        app.restyle(|p| p.step(true));
+        assert_eq!(app.text_opts.px, app.lines[0].pen.px, "the whole sheet: later words look the same");
+        assert_eq!(app.picked_label(), "all the lines, 1 to 4");
+    }
+
+    #[test]
+    fn a_pasted_list_becomes_lines_and_nothing_of_a_long_text_is_lost() {
+        let mut app = badge();
+        app.pick_line(0);
+        app.paste_lines(" you\r\n:fire: hot\tsoup");
+        let words = |app: &App| app.lines.iter().map(|l| l.words()).collect::<Vec<_>>();
+        assert_eq!(words(&app), ["HELLO you", ":fire: hot soup", "Alex"]);
+        assert_eq!(app.line_at, 1, "the caret is at the end of what was pasted");
+        app.paste_lines(&"x\n".repeat(80));
+        assert_eq!(app.lines.len(), crate::render::rich::MAX_PARAGRAPHS);
+        assert!(app.error.is_some(), "what does not fit is said");
+
+        let long = (0..90).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        app.text = TextEdit::new(&long);
+        app.refresh();
+        assert_eq!(app.text.display().0, long);
+        assert!(app.composed.is_ok());
+    }
+
+    #[test]
+    fn a_pictogram_is_a_character_of_the_line_being_typed() {
+        let mut app = badge();
+        app.pick_line(1);
+        app.put_icon("heart-fill");
+        app.put_icon("no-such-pictogram");
+        app.line_edit_mut(1).insert("!");
+        app.refresh();
+        assert_eq!(app.text.display().0, "HELLO\nAlex:heart-fill:!");
+        let with = app.composed.clone().unwrap();
+        assert_eq!(app.lines[1].text.text.chars().count(), 6, "one character for the caret");
+        let (lines, body) = (app.lines_to_preset(), app.text.display().0.to_string());
+        let mut other = App::default();
+        other.lines_from_preset(&lines);
+        assert_eq!(other.compose().unwrap(), with, "a preset keeps it");
+        other.lines_from_preset(&[]);
+        other.text = TextEdit::new(&body);
+        assert_eq!(other.compose().unwrap(), with, "and so does the plain text");
+        app.clear_icons();
+        app.refresh();
+        assert_eq!(app.text.display().0, "HELLO\nAlex!");
+        // On a theme a pictogram is still pinned to the ticket.
+        app.set_theme(Theme::Receipt);
+        app.put_icon("heart-fill");
+        assert_eq!(app.placements.len(), 1);
     }
 
     #[test]
@@ -2312,7 +2387,7 @@ mod sticker_tests {
         let mut app = with_link("example.com");
         app.refresh();
         assert!(!app.shows_blank_sheet());
-        assert!(app.regions.iter().any(|r| r.key == "body"), "the sheet can still be written on");
+        assert!(app.regions.iter().any(|r| r.key == "line-0"), "the sheet can still be written on");
 
         let mut app = with_link("");
         app.text = TextEdit::new("hello");
@@ -2344,9 +2419,11 @@ mod sticker_tests {
         other.qr = crate::app::sticker::QrCard::from_preset(qr.as_ref());
         assert_eq!(other.compose().unwrap(), before);
 
-        // A preset saved before there were lines and codes turns both off.
+        // A preset saved before there were lines and codes has neither.
         other.lines_from_preset(&[]);
         other.qr = crate::app::sticker::QrCard::from_preset(None);
-        assert!(!other.lines_on && !other.qr.on);
+        other.text = TextEdit::new("Old");
+        other.sync_lines();
+        assert!(other.lines.len() == 1 && !other.qr.on);
     }
 }

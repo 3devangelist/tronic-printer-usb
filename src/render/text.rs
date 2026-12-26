@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fontdue::layout::{CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle, WrapStyle};
 use fontdue::{Font, FontSettings};
 
+use super::svg;
 use crate::protocol::{Bitmap, WIDTH_DOTS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -428,11 +429,120 @@ pub fn take_drawn() -> Vec<String> {
     DRAWN.with(|d| d.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
+/// A letter or a pictogram in its place, inside the margins of its text.
+struct Mark {
+    x: f32,
+    y: f32,
+    width: usize,
+    height: usize,
+    /// 0 is paper, 255 is ink.
+    coverage: Vec<u8>,
+}
+
+/// The side of a pictogram among letters of this size: a little taller than a capital, as emoji are.
+fn icon_side(px: f32) -> f32 {
+    (px * 0.9).round().max(8.0)
+}
+
+/// The room a character takes on its line, a pictogram included.
+fn advance(font: &Font, c: char, px: f32) -> f32 {
+    if svg::icon_of_char(c).is_some() {
+        icon_side(px) + (px * 0.1).ceil()
+    } else {
+        font.metrics(c, px).advance_width.ceil()
+    }
+}
+
+/// Letters only: their height, and where each one goes.
+fn lay(font: &Font, text: &str, opts: &TextOpts, room: f32) -> (f32, Vec<Mark>) {
+    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
+    layout.reset(&LayoutSettings {
+        max_width: Some(room),
+        wrap_style: if opts.break_anywhere { WrapStyle::Letter } else { WrapStyle::Word },
+        horizontal_align: match opts.align {
+            Align::Left => HorizontalAlign::Left,
+            Align::Center => HorizontalAlign::Center,
+            Align::Right => HorizontalAlign::Right,
+        },
+        line_height: 1.0 + opts.line_gap / opts.px.max(1.0),
+        ..LayoutSettings::default()
+    });
+    layout.append(&[font], &TextStyle::new(text, opts.px, 0));
+    let marks = layout
+        .glyphs()
+        .iter()
+        .filter(|g| g.width > 0 && g.height > 0)
+        .map(|g| {
+            let (metrics, coverage) = font.rasterize_config(g.key);
+            Mark { x: g.x, y: g.y, width: metrics.width, height: metrics.height, coverage }
+        })
+        .collect();
+    (layout.height(), marks)
+}
+
+/// Letters and pictograms. fontdue only places the glyphs of a font, so the lines are broken here,
+/// at spaces and inside a word longer than a line, with the measures fontdue uses.
+fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32) -> Result<(f32, Vec<Mark>), String> {
+    let px = opts.px;
+    let metrics = font.horizontal_line_metrics(px).ok_or("this typeface has no line height")?;
+    let step = metrics.new_line_size.ceil() * (1.0 + opts.line_gap / px.max(1.0));
+    let mut lines: Vec<Vec<char>> = Vec::new();
+    for hard in text.split('\n') {
+        let (mut line, mut at) = (Vec::new(), 0.0);
+        for word in hard.split_inclusive(' ') {
+            let ink: f32 = word.trim_end().chars().map(|c| advance(font, c, px)).sum();
+            if !line.is_empty() && at + ink > room {
+                lines.push(std::mem::take(&mut line));
+                at = 0.0;
+            }
+            for c in word.chars().filter(|c| !c.is_control()) {
+                let wide = advance(font, c, px);
+                if c != ' ' && !line.is_empty() && at + wide > room {
+                    lines.push(std::mem::take(&mut line));
+                    at = 0.0;
+                }
+                line.push(c);
+                at += wide;
+            }
+        }
+        lines.push(line);
+    }
+    let mut marks = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let end = line.iter().rposition(|c| *c != ' ').map_or(0, |k| k + 1);
+        let wide: f32 = line[..end].iter().map(|c| advance(font, *c, px)).sum();
+        let mut x = match opts.align {
+            Align::Left => 0.0,
+            Align::Center => ((room - wide) / 2.0).floor(),
+            Align::Right => room - wide,
+        };
+        let baseline = metrics.ascent.ceil() + (i as f32 * step).round();
+        for &c in &line[..end] {
+            let wide = advance(font, c, px);
+            if let Some(name) = svg::icon_of_char(c) {
+                let side = icon_side(px);
+                let icon = svg::icon_at(name, side as u32)?;
+                let coverage = (0..icon.height).flat_map(|y| (0..icon.width).map(move |x| (x, y))).map(|(x, y)| if icon.get(x, y) { 255 } else { 0 }).collect();
+                // It hangs a little under the baseline, so its middle is the middle of the capitals.
+                let y = baseline - side + (px * 0.1).round();
+                marks.push(Mark { x: x + ((wide - side) / 2.0).floor(), y, width: icon.width, height: icon.height, coverage });
+            } else {
+                let (m, coverage) = font.rasterize(c, px);
+                if m.width > 0 && m.height > 0 {
+                    marks.push(Mark { x: x + m.xmin as f32, y: baseline - m.height as f32 - m.ymin as f32, width: m.width, height: m.height, coverage });
+                }
+            }
+            x += wide;
+        }
+    }
+    Ok((lines.len() as f32 * step, marks))
+}
+
 /// How wide the longest word of `text` is set, in dots, counted the way the layout does (each
 /// letter takes a whole number of dots).
 pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32) -> Result<f32, String> {
     let font = font(choice)?;
-    let width = |word: &str| word.chars().map(|c| font.metrics(c, px).advance_width.ceil()).sum::<f32>();
+    let width = |word: &str| word.chars().map(|c| advance(&font, c, px)).sum::<f32>();
     Ok(text.split_whitespace().map(width).fold(0.0, f32::max))
 }
 
@@ -449,36 +559,25 @@ pub fn text_at(width: usize, text: &str, opts: TextOpts) -> Result<Bitmap, Strin
         }
     });
     let font = font(opts.font)?;
-    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&LayoutSettings {
-        max_width: Some((width as f32 - 2.0 * opts.margin_x).max(8.0)),
-        wrap_style: if opts.break_anywhere { WrapStyle::Letter } else { WrapStyle::Word },
-        horizontal_align: match opts.align {
-            Align::Left => HorizontalAlign::Left,
-            Align::Center => HorizontalAlign::Center,
-            Align::Right => HorizontalAlign::Right,
-        },
-        line_height: 1.0 + opts.line_gap / opts.px.max(1.0),
-        ..LayoutSettings::default()
-    });
-    layout.append(&[&*font], &TextStyle::new(text, opts.px, 0));
+    let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
+    let (tall, marks) = if text.chars().any(|c| svg::icon_of_char(c).is_some()) {
+        lay_with_icons(&font, text, &opts, room)?
+    } else {
+        lay(&font, text, &opts, room)
+    };
 
-    let height = layout.height().ceil() as usize + 2 * opts.margin_y as usize;
+    let height = tall.ceil() as usize + 2 * opts.margin_y as usize;
     let mut gray = vec![255u8; width * height];
-    for glyph in layout.glyphs() {
-        if glyph.width == 0 || glyph.height == 0 {
-            continue;
-        }
-        let (metrics, coverage) = font.rasterize_config(glyph.key);
-        for gy in 0..metrics.height {
-            for gx in 0..metrics.width {
-                let x = (glyph.x + opts.margin_x) as i64 + gx as i64;
-                let y = (glyph.y + opts.margin_y) as i64 + gy as i64;
+    for mark in marks {
+        for gy in 0..mark.height {
+            for gx in 0..mark.width {
+                let x = (mark.x + opts.margin_x) as i64 + gx as i64;
+                let y = (mark.y + opts.margin_y) as i64 + gy as i64;
                 if x < 0 || y < 0 || x >= width as i64 || y >= height as i64 {
                     continue;
                 }
                 let cell = &mut gray[y as usize * width + x as usize];
-                *cell = (*cell).min(255 - coverage[gy * metrics.width + gx]);
+                *cell = (*cell).min(255 - mark.coverage[gy * mark.width + gx]);
             }
         }
     }
