@@ -33,6 +33,7 @@ fn theme_help() -> String {
 pub fn tools() -> Value {
     let theme_ids: Vec<&str> = THEMES.iter().map(|t| t.0).collect();
     let copies = json!({ "type": "integer", "minimum": 1, "maximum": 5, "description": "How many copies (default 1)." });
+    let density = json!({ "type": "string", "enum": ["light", "medium", "dark"], "description": "How strongly the head burns. Default: what the app's window is set to. light is the gentlest on the printer." });
     let force = json!({ "type": "boolean", "description": "Allow more than 100 cm of paper for one ticket." });
     let space_after = json!({ "type": "number", "minimum": 0, "maximum": 50, "description": "Blank paper to leave below the print, in millimetres (8 dots each), for any kind of print. Default 0; more than 50 is cut to 50." });
     let size = json!({ "type": ["number", "string"], "description": "Letter size in points, 5 to 96, or small, medium (default, about 11 points), large, xl." });
@@ -77,7 +78,7 @@ pub fn tools() -> Value {
                 "invert": { "type": "boolean", "description": "White text on a black background." },
                 "theme": { "type": "string", "description": format!("Dress the text as a document instead of plain text (font, size and align are then ignored). The text is the main content; some themes read it line by line (receipt: 'Coffee 2.50'). Built-in themes ({}), with their optional fields: {}. The user may have added more as files in the app's themes folder: an unknown id is answered with the full list.", theme_ids.join(", "), theme_help()) },
                 "fields": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional extras for the theme, by key, for example {\"store\": \"FRESH MART\"} for receipt. Left out, each has a sensible default." },
-                "space_after_mm": space_after.clone(), "copies": copies, "force": force } }
+                "space_after_mm": space_after.clone(), "copies": copies, "density": density, "force": force } }
         },
         {
             "name": "print_code",
@@ -88,7 +89,7 @@ pub fn tools() -> Value {
                 "error_correction": { "type": "string", "enum": ["L", "M", "Q", "H"], "description": "QR only. Default M." },
                 "caption": { "type": "boolean", "description": "Print the text under the code (default true)." },
                 "qr": qr.clone(),
-                "space_after_mm": space_after.clone(), "copies": copies, "force": force } }
+                "space_after_mm": space_after.clone(), "copies": copies, "density": density, "force": force } }
         },
         {
             "name": "print_image",
@@ -103,7 +104,7 @@ pub fn tools() -> Value {
                 "flip": { "type": "boolean", "description": "Mirror left to right." },
                 "qr": qr,
                 "space_before_mm": { "type": "number", "minimum": 0, "maximum": 50, "description": "Blank paper to leave above the picture, in millimetres (8 dots each). Default 0; more than 50 is cut to 50." },
-                "space_after_mm": space_after.clone(), "copies": copies, "force": force } }
+                "space_after_mm": space_after.clone(), "copies": copies, "density": density, "force": force } }
         },
         {
             "name": "printer_status",
@@ -181,7 +182,7 @@ pub fn job_for(tool: &str, args: &Value) -> Result<(Job, bool), String> {
         _ if required => return Err(format!("'{body_key}' is required")),
         _ => {}
     }
-    for key in ["font", "size", "align", "type", "error_correction", "look", "brightness", "contrast", "rotate", "copies", "invert", "flip", "space_before_mm", "space_after_mm", "caption", "theme"] {
+    for key in ["font", "size", "align", "type", "error_correction", "look", "brightness", "contrast", "rotate", "copies", "density", "invert", "flip", "space_before_mm", "space_after_mm", "caption", "theme"] {
         if let Some(v) = text_arg(args, key) {
             job = job.param(key, v);
         }
@@ -388,6 +389,20 @@ mod tests {
         ] {
             let (job, _) = job_for(tool, &args).unwrap();
             assert_eq!(job.number("space_after_mm"), Some(8.0), "{tool} passes it on");
+        }
+    }
+
+    #[test]
+    fn every_printing_tool_takes_the_strength() {
+        let tools = tools();
+        for (name, args) in [
+            ("print_text", json!({ "text": "hi", "density": "light" })),
+            ("print_code", json!({ "text": "hi", "density": "light" })),
+            ("print_image", json!({ "path": "dog.png", "density": "light" })),
+        ] {
+            let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["properties"]["density"]["enum"], json!(["light", "medium", "dark"]), "{name}");
+            assert_eq!(job_for(name, &args).unwrap().0.get("density"), Some("light"), "{name} passes it on");
         }
     }
 

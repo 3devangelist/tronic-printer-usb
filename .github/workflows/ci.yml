@@ -208,6 +208,9 @@ jobs:
         run: |
           cd target/package/TronicPrinterUSB
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./tronic-mcp | grep -o '"print_text"'
+          XDG_DATA_HOME="$RUNNER_TEMP/data" ./add-to-menu.sh
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          desktop-file-validate "$RUNNER_TEMP/data/applications/tronic-printer-usb.desktop"
           mkdir -p "$GITHUB_WORKSPACE/snaps"
           for scene in icon waiting; do
             timeout 90 ./tronic-printer --snap "$GITHUB_WORKSPACE/snaps/linux-$scene.png" --scene $scene

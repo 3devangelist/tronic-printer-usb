@@ -600,6 +600,9 @@ fn scene_terminal(s: &mut App) {
 
 fn main() {
     let _ = PROCESS_START.set(Instant::now());
+    // The desktop finds the window's name and icon by this: it is the name of the `.desktop` file.
+    #[cfg(target_os = "linux")]
+    rune::set_app_id("tronic-printer-usb");
     // Only a real window has a frame to paint; headless snapshots skip it.
     if !std::env::args().any(|a| a.starts_with("--snap") || a.starts_with("--tree")) {
         chrome::dress_when_ready(TITLE);

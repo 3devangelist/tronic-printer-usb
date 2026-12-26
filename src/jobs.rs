@@ -227,7 +227,18 @@ impl App {
             Some(_) => return "ERR copies must be a finite number".into(),
             None => 1,
         };
-        if !self.send_bitmap(&bitmap, copies, protocol::TEAR_OFF_DOTS, space_after) {
+        let density = match job.get("density").map(|d| d.trim().to_ascii_lowercase()).as_deref() {
+            None => self.density,
+            Some("light") => 0,
+            Some("medium") => 1,
+            Some("dark") => 2,
+            Some(other) => return format!("ERR unknown density '{other}' (use light, medium or dark)"),
+        };
+        // Only for this job: the window keeps its own setting.
+        let kept = std::mem::replace(&mut self.density, density);
+        let sent = self.send_bitmap(&bitmap, copies, protocol::TEAR_OFF_DOTS, space_after);
+        self.density = kept;
+        if !sent {
             return "ERR cannot reach the printer".into();
         }
         self.status = format!("Printing for an assistant ({} {cm:.1} cm)", job.kind.id());
@@ -256,6 +267,24 @@ mod tests {
         let Ok(Cmd::Print(p)) = rx.try_recv() else { panic!("nothing was sent") };
         assert_eq!(p.iter().filter(|c| c.as_slice() == [0x10, 0xFF, 0xF1, 0x03]).count(), 2);
         assert!(app.printing.is_busy());
+    }
+
+    #[test]
+    fn a_job_may_choose_its_strength_and_the_window_keeps_its_own() {
+        let (mut app, mut rx) = online();
+        for (asked, sent) in [(Some("light"), 0u8), (Some("Dark"), 2), (None, 1)] {
+            let mut job = Job::new("text").body("hello");
+            if let Some(d) = asked {
+                job = job.param("density", d);
+            }
+            assert!(app.run_job(&job, false).starts_with("OK"), "{asked:?}");
+            let Ok(Cmd::Print(p)) = rx.try_recv() else { panic!("nothing was sent") };
+            assert!(p.iter().any(|c| c.as_slice() == [0x10, 0xFF, 0x10, 0x00, sent]), "{asked:?}");
+            assert_eq!(app.density, 1, "the window's setting stays");
+            app.printing = crate::app::Printing::Idle;
+        }
+        assert!(app.run_job(&Job::new("text").param("density", "extreme").body("x"), false).starts_with("ERR unknown density"));
+        assert!(rx.try_recv().is_err(), "a wrong strength prints nothing");
     }
 
     #[test]

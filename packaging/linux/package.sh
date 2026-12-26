@@ -2,8 +2,8 @@
 # Builds the Linux programs and packs them in target/package/TronicPrinterUSB-<version>-linux-x86_64.tar.gz.
 #
 # The window toolkit (Rune) hides graphics chips whose Vulkan driver is not fully compliant, such as
-# old Intel ones, and draws on the processor instead. The copy built here has one change: with
-# WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1 it may use them. Without it nothing is different.
+# old Intel ones, and draws on the processor instead, which kept four cores busy. The copy built here
+# has one change: it may use them. WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=0 hides them again.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -19,7 +19,7 @@ if [ "$(git -C "$rune" rev-parse HEAD 2>/dev/null)" != "$rev" ]; then
     git -C "$rune" checkout -q FETCH_HEAD
 fi
 git -C "$rune" checkout -q -- crates/rune/src/render.rs
-sed -i '/descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);/a\        if std::env::var_os("WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER").is_some_and(|v| v != "0") { descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER; }' "$rune/crates/rune/src/render.rs"
+sed -i '/descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);/a\        if std::env::var_os("WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER").is_none_or(|v| v != "0") { descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER; }' "$rune/crates/rune/src/render.rs"
 grep -q WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER "$rune/crates/rune/src/render.rs"
 
 # The lock file names the unchanged Rune: it is put back afterwards.
@@ -35,8 +35,8 @@ out=target/package
 folder=$out/TronicPrinterUSB
 rm -rf "$out"
 mkdir -p "$folder"
-install -m755 target/release/tronic-printer target/release/tronic-print target/release/tronic-mcp "$folder/"
-install -m644 packaging/linux/70-tronic-printer.rules packaging/linux/README.txt packaging/linux/tronic-printer.desktop "$folder/"
+install -m755 target/release/tronic-printer target/release/tronic-print target/release/tronic-mcp packaging/linux/add-to-menu.sh "$folder/"
+install -m644 packaging/linux/70-tronic-printer.rules packaging/linux/README.txt "$folder/"
 install -m644 assets/icon-256.png "$folder/tronic-printer.png"
 install -m644 LICENSE "$folder/LICENSE.txt"
 install -m644 assets/icons/LICENSE "$folder/LICENSE-icons.txt"

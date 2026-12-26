@@ -23,10 +23,12 @@ pub const fn colorref(rgb: u32) -> u32 {
 #[cfg(windows)]
 pub use win::{animations_enabled, dress_when_ready, repaint};
 
-/// There is no "Show animations" setting to read here: effects start on.
+/// There is no "Show animations" setting to read here. On Linux effects start off: they draw all the
+/// time, which kept a processor core busy on an old laptop with nothing going on. The FX switch in the
+/// app's settings turns them on.
 #[cfg(not(windows))]
 pub fn animations_enabled() -> bool {
-    true
+    !cfg!(target_os = "linux")
 }
 
 /// The desktop draws the frame; nothing to do.
