@@ -1,0 +1,2 @@
+# Lets the person sitting at the computer use the Tronic 5890 without being root or in the lp group.
+SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{idVendor}=="09c7", ATTRS{idProduct}=="0020", TAG+="uaccess"

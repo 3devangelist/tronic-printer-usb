@@ -159,13 +159,13 @@ jobs:
       - name: Test
         run: cargo test --all-targets --no-fail-fast
 
-  # Linux is planned, not supported yet. This job shows how far the code is; it runs next to the
-  # others and may fail without holding back the Windows files or turning the run red.
+  # Linux prints through the kernel's `usblp` driver; not proven on paper yet. This job runs next to
+  # the others and may fail without holding back the Windows files or turning the run red.
   linux:
     name: Linux (experimental)
     runs-on: ubuntu-24.04
     continue-on-error: true
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,14 +175,50 @@ jobs:
         with:
           cache-on-failure: true
 
-      # Rune links xkbcommon. The fonts are for the text tests: the app uses the system's own.
+      # Rune links xkbcommon. The fonts are for the text tests: the app uses the system's own. Mesa's
+      # software Vulkan draws the snapshots.
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev fonts-dejavu-core fonts-liberation
-
-      - name: Build
-        run: cargo build --all-targets
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev fonts-dejavu-core fonts-liberation mesa-vulkan-drivers libvulkan1
 
       - name: Test
-        run: cargo test --no-fail-fast
+        run: cargo test --all-targets --no-fail-fast
+
+      # Even when a test fails, there is something to try.
+      - name: Package
+        if: ${{ !cancelled() }}
+        id: package
+        run: bash packaging/linux/package.sh
+
+      - name: Upload the package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/package/TronicPrinterUSB-*-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: The packed programs start
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          RUNE_GPU_LOG: "1"
+        run: |
+          cd target/package/TronicPrinterUSB
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./tronic-mcp | grep -o '"print_text"'
+          mkdir -p "$GITHUB_WORKSPACE/snaps"
+          for scene in icon waiting; do
+            timeout 90 ./tronic-printer --snap "$GITHUB_WORKSPACE/snaps/linux-$scene.png" --scene $scene
+          done
+
+      - name: Upload the snapshots
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshots-linux
+          path: snaps/
+          if-no-files-found: ignore
+          overwrite: true

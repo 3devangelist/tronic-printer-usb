@@ -11,8 +11,8 @@
 //! with the rhythm that was proven on paper.
 //!
 //! What depends on the system is only [`Bus`] (who is there, open it) and [`Port`] (write, read).
-//! Pace, states, errors and the watching are common code. Windows has its backend in `win`; another
-//! system needs those two traits and a line in [`real_bus`]. The tests (and `TRONIC_FAKE_PRINTER`)
+//! Pace, states, errors and the watching are common code. Windows has its backend in `win` and
+//! Linux in `linux`; another system needs those two traits and a line in [`real_bus`]. The tests (and `TRONIC_FAKE_PRINTER`)
 //! run the very same worker against [`fake`].
 
 use std::collections::VecDeque;
@@ -62,7 +62,7 @@ const FINISH_LIMIT: Duration = Duration::from_secs(30);
 const STATE_TRIES: usize = 3;
 
 /// Whether this system has a backend. The tests always run on the pretend printer.
-pub const SUPPORTED: bool = cfg!(any(windows, test));
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux", test));
 
 /// Said, everywhere, when a print is asked for and no printer is there.
 pub const NOT_THERE: &str = if SUPPORTED {
@@ -137,16 +137,21 @@ fn real_bus() -> Box<dyn Bus> {
     Box::new(win::UsbBus)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn real_bus() -> Box<dyn Bus> {
+    Box::new(linux::UsbBus)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn real_bus() -> Box<dyn Bus> {
     Box::new(NoBus)
 }
 
 /// Systems without a backend yet: never a printer.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 struct NoBus;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Bus for NoBus {
     fn find(&mut self) -> Vec<String> {
         Vec::new()
@@ -648,6 +653,163 @@ mod win {
             assert!(is_ours(r"\\?\USB#VID_09C7&PID_0020#other#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}"));
             assert!(!is_ours(r"\\?\usb#vid_04b8&pid_0020#x#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}"));
             assert!(!is_ours(""));
+        }
+    }
+}
+
+/// The real thing, through the kernel's own USB printer driver (`usblp`), which makes a
+/// `/dev/usb/lpN` for every printer.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs::{File, OpenOptions};
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::{Bus, Port};
+
+    const VENDOR: &str = "09c7";
+    const PRODUCT: &str = "0020";
+    /// The same number on x86-64 and ARM.
+    const O_NONBLOCK: i32 = 0o4000;
+    /// A write that takes longer than this is stuck.
+    const WRITE_WAIT: Duration = Duration::from_secs(8);
+    /// The nap between two tries while the driver is busy or has nothing.
+    const RETRY: Duration = Duration::from_millis(5);
+
+    pub struct UsbBus;
+
+    impl Bus for UsbBus {
+        fn find(&mut self) -> Vec<String> {
+            find_in(Path::new("/sys/class/usbmisc"))
+        }
+
+        fn open(&mut self, path: &str) -> Result<Box<dyn Port>, String> {
+            match OpenOptions::new().read(true).write(true).custom_flags(O_NONBLOCK).open(path) {
+                Ok(file) => Ok(Box::new(UsbPort(file))),
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                    Err(format!("You are not allowed to use the printer ({path}). Install the rule that comes with the app: README.txt says how."))
+                }
+                Err(e) if e.kind() == ErrorKind::ResourceBusy => Err("Another program is using the printer.".into()),
+                Err(e) => Err(format!("The printer could not be opened: {e}")),
+            }
+        }
+    }
+
+    /// Our printers among the ones `usblp` lists in `class`. `lpN/device` is the USB interface; the
+    /// device above it carries the ids.
+    fn find_in(class: &Path) -> Vec<String> {
+        let ours = |entry: &PathBuf| {
+            let Some(device) = entry.join("device").canonicalize().ok().and_then(|i| i.parent().map(Path::to_path_buf)) else { return false };
+            let says = |file: &str, id: &str| std::fs::read_to_string(device.join(file)).is_ok_and(|t| t.trim().eq_ignore_ascii_case(id));
+            says("idVendor", VENDOR) && says("idProduct", PRODUCT)
+        };
+        let Ok(entries) = std::fs::read_dir(class) else { return Vec::new() };
+        let mut found: Vec<String> = entries
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(ours)
+            .filter_map(|p| p.file_name()?.to_str().filter(|n| n.starts_with("lp")).map(|n| format!("/dev/usb/{n}")))
+            .collect();
+        found.sort();
+        found
+    }
+
+    struct UsbPort(File);
+
+    impl Port for UsbPort {
+        fn write(&mut self, data: &[u8]) -> Result<(), String> {
+            let until = Instant::now() + WRITE_WAIT;
+            let mut sent = 0;
+            while sent < data.len() {
+                match self.0.write(&data[sent..]) {
+                    Ok(n) if n > 0 => sent += n,
+                    // The driver is still handing over the write before this one.
+                    Ok(_) => std::thread::sleep(RETRY),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(RETRY),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Err(format!("Sending to the printer failed: {e}")),
+                }
+                if sent < data.len() && Instant::now() >= until {
+                    return Err("The printer stopped taking data.".into());
+                }
+            }
+            Ok(())
+        }
+
+        fn read(&mut self, wait: Duration) -> Result<Vec<u8>, String> {
+            let until = Instant::now() + wait;
+            let mut buffer = vec![0u8; 512];
+            loop {
+                match self.0.read(&mut buffer) {
+                    Ok(got) if got > 0 => {
+                        buffer.truncate(got);
+                        return Ok(buffer);
+                    }
+                    // Nothing yet: an empty packet, or none at all.
+                    Ok(_) => {}
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                    Err(e) => return Err(format!("Reading from the printer failed: {e}")),
+                }
+                if Instant::now() >= until {
+                    return Ok(Vec::new());
+                }
+                std::thread::sleep(RETRY);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixStream;
+
+        use super::*;
+
+        #[test]
+        fn only_the_tronic_is_ours() {
+            let root = std::env::temp_dir().join(format!("tronic-usb-test-{}", std::process::id()));
+            let class = root.join("class");
+            std::fs::create_dir_all(&class).unwrap();
+            for (name, vendor, product) in [("lp0", "04b8", "0020"), ("lp1", "09c7", "0020"), ("lp2", "09c7", "0021")] {
+                let interface = root.join(format!("usb-{name}")).join("1-2:1.0");
+                std::fs::create_dir_all(&interface).unwrap();
+                std::fs::write(interface.parent().unwrap().join("idVendor"), format!("{vendor}\n")).unwrap();
+                std::fs::write(interface.parent().unwrap().join("idProduct"), format!("{product}\n")).unwrap();
+                std::fs::create_dir_all(class.join(name)).unwrap();
+                symlink(&interface, class.join(name).join("device")).unwrap();
+            }
+            let found = find_in(&class);
+            let nowhere = find_in(&root.join("missing"));
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(found, ["/dev/usb/lp1"]);
+            assert!(nowhere.is_empty(), "no printer driver loaded: no printer");
+        }
+
+        #[test]
+        fn a_port_sends_everything_waits_for_answers_and_notices_a_gone_printer() {
+            let (ours, mut theirs) = UnixStream::pair().unwrap();
+            ours.set_nonblocking(true).unwrap();
+            let mut port = UsbPort(File::from(OwnedFd::from(ours)));
+            assert_eq!(port.read(Duration::from_millis(20)).unwrap(), b"", "no answer is not an error");
+
+            // More than fits at once: the other side reads slowly.
+            let data = vec![7u8; 1 << 20];
+            let size = data.len();
+            let reader = std::thread::spawn(move || {
+                let mut got = vec![0u8; size];
+                theirs.read_exact(&mut got).unwrap();
+                theirs.write_all(b"OK").unwrap();
+                (theirs, got)
+            });
+            port.write(&data).unwrap();
+            assert_eq!(port.read(Duration::from_secs(5)).unwrap(), b"OK");
+            let (theirs, got) = reader.join().unwrap();
+            assert!(got == data);
+
+            drop(theirs);
+            assert!(port.write(b"x").is_err());
         }
     }
 }

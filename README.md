@@ -31,7 +31,7 @@ It is not affiliated with Lidl or Tronic.
 | This app printing over USB | **Proven on paper** (25 December 2026) |
 | Labels longer than 51 mm | Not proven on paper yet |
 | Fonts and sizes per paragraph with a QR code | **Proven on paper** over MCP; the screens for it are being finished |
-| Linux | Planned. No USB printing there yet, and untested |
+| Linux | Experimental: it builds and prints through `/dev/usb/lp*`, not proven on paper yet |
 
 ### What it does
 
@@ -119,7 +119,7 @@ Rust on your PC, fork the repository and let GitHub Actions build it.
 
 ### Limits
 
-- Windows only for now. Linux is planned.
+- Made for Windows. Linux is experimental.
 - Only the Tronic 5890. Other printers, even similar ones, are untested.
 - The roll is 58 mm wide and the print 48 mm (384 dots), black and white only.
   We are testing grays: [first test](docs/GRAY-TEST-1.md#english).
@@ -130,7 +130,7 @@ Rust on your PC, fork the repository and let GitHub Actions build it.
 | | Original | This fork |
 |---|---|---|
 | Connection | Bluetooth LE | USB cable only |
-| Systems | Windows, with Linux and macOS builds | Windows; Linux planned |
+| Systems | Windows, with Linux and macOS builds | Windows; Linux experimental |
 | Name, installer | Tronic Printer | Tronic Printer USB, installed separately |
 | MCP | port 7391 | port 7392, named `tronic-printer-usb` |
 | Update notice | its own releases | this fork's releases only |
@@ -176,7 +176,7 @@ Não está afiliado com o Lidl nem com a Tronic.
 | Esta app a imprimir por USB | **Provado no papel** (25 de dezembro de 2026) |
 | Etiquetas com mais de 51 mm | Ainda não provadas no papel |
 | Fontes e tamanhos por parágrafo com código QR | **Provado no papel** por MCP; os ecrãs estão a ser acabados |
-| Linux | Planeado. Ainda sem impressão por USB e por testar |
+| Linux | Experimental: compila e imprime por `/dev/usb/lp*`, ainda não provado no papel |
 
 ### O que faz
 
@@ -265,7 +265,7 @@ Rust no PC, faz um fork do repositório e deixa o GitHub Actions compilar.
 
 ### Limitações
 
-- Por agora, só Windows. O Linux está planeado.
+- Feita para Windows. O Linux é experimental.
 - Só a Tronic 5890. Outras impressoras, mesmo parecidas, não foram testadas.
 - O rolo tem 58 mm de largura e a impressão 48 mm (384 pontos), só a preto e branco.
   Estamos a testar cinzentos: [primeiro teste](docs/GRAY-TEST-1.md#português).
@@ -276,7 +276,7 @@ Rust no PC, faz um fork do repositório e deixa o GitHub Actions compilar.
 | | Original | Este fork |
 |---|---|---|
 | Ligação | Bluetooth LE | Só cabo USB |
-| Sistemas | Windows, com compilações para Linux e macOS | Windows; Linux planeado |
+| Sistemas | Windows, com compilações para Linux e macOS | Windows; Linux experimental |
 | Nome e instalador | Tronic Printer | Tronic Printer USB, instalado à parte |
 | MCP | porta 7391 | porta 7392, com o nome `tronic-printer-usb` |
 | Aviso de atualização | as versões dele | só as versões deste fork |
