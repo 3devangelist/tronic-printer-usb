@@ -148,6 +148,8 @@ pub struct Desk {
     pub replaces: Option<Range<usize>>,
     /// Small pictures of the ready-made labels, drawn the first time the page is opened.
     pub samples: Vec<Image>,
+    /// The shapes of the decorations, for their buttons, in the order of `Shape::ALL`.
+    pub shapes: Vec<Image>,
 }
 
 impl Default for Desk {
@@ -169,6 +171,7 @@ impl Default for Desk {
             refused: None,
             replaces: None,
             samples: Vec::new(),
+            shapes: Vec::new(),
         }
     }
 }
@@ -832,7 +835,23 @@ impl App {
         self.touch();
     }
 
-    fn make_samples(&mut self) {
+    /// Draw the shapes for their buttons, once, with the code that prints them.
+    pub(super) fn make_shapes(&mut self) {
+        let Some(cache) = self.images.as_ref().filter(|_| self.desk.shapes.is_empty()) else { return };
+        let pictures = Shape::ALL.map(|s| {
+            let w = if matches!(s, Shape::Heart | Shape::Star | Shape::Seal) { 80 } else { 120 };
+            let b = shape::draw(s, w, 80, false, 4).unwrap_or_else(|_| Bitmap::blank(80));
+            let (w, h, px) = render::icon_rgba(&b);
+            let image = cache.rgba(w, h, px);
+            if rune::is_headless() {
+                let _ = image.wait();
+            }
+            image
+        });
+        self.desk.shapes = pictures.into();
+    }
+
+    pub fn make_samples(&mut self) {
         let Some(cache) = self.images.as_ref().filter(|_| self.desk.samples.is_empty()) else { return };
         let pictures = Template::ALL.map(|t| {
             let list: Vec<_> = t.lines().iter().map(Line::paragraph).collect();

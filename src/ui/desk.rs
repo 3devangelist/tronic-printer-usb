@@ -284,8 +284,11 @@ fn line_group(s: &App) -> El {
 fn shapes_grid(s: &App) -> El {
     let on = s.deco().map(|d| d.shape);
     let mut grid = row().key("shapes").w_full().flex_wrap().gap(8.0);
-    for shape in Shape::ALL {
-        let face = icon(shape_icon(shape), 36.0).color(paper_ink()).a11y_hidden();
+    for (i, shape) in Shape::ALL.into_iter().enumerate() {
+        let mut face = el().size(66.0, 34.0).a11y_hidden();
+        if let Some(image) = s.desk.shapes.get(i) {
+            face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
+        }
         grid = grid.child(
             control(&format!("shape-{}", shape.id()), shape.label(), false, move |s, _| s.decorate(shape))
                 .size(90.0, 46.0)
@@ -296,23 +299,6 @@ fn shapes_grid(s: &App) -> El {
         );
     }
     grid
-}
-
-/// The shapes as the window draws them on their buttons, from the same outlines that are printed.
-fn shape_icon(shape: Shape) -> &'static Icon {
-    static ICONS: std::sync::OnceLock<Vec<Icon>> = std::sync::OnceLock::new();
-    let all = ICONS.get_or_init(|| {
-        Shape::ALL
-            .iter()
-            .map(|s| {
-                let (w, h) = if matches!(s, Shape::Heart | Shape::Star | Shape::Seal) { (30.0, 30.0) } else { (36.0, 26.0) };
-                let (x, y) = ((40.0 - w) / 2.0, (40.0 - h) / 2.0);
-                let body = format!(r#"<g transform="translate({x} {y})"><path d="{}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill-rule="evenodd"/></g>"#, s.path(w, h));
-                Icon { name: s.id(), view: 40.0, body: Box::leak(body.into_boxed_str()) }
-            })
-            .collect()
-    });
-    &all[Shape::ALL.iter().position(|s| *s == shape).unwrap_or(0)]
 }
 
 fn deco_group(s: &App) -> El {
@@ -880,13 +866,19 @@ fn side(s: &App) -> El {
         if !several {
             c = c.child(group("Add to this line").child(row().w_full().flex_wrap().gap(8.0).children(add_buttons(s, true))));
         }
+        if !several {
+            // The words come first: the shape round them seldom changes.
+            c = c.child(line_group(s));
+        }
         if several || s.deco().is_some() {
             c = c.child(deco_group(s));
             if let Some(look) = deco_style(s) {
                 c = c.child(group("Style").child(look));
             }
         }
-        c = c.child(line_group(s));
+        if several {
+            c = c.child(line_group(s));
+        }
     } else {
         let name = if s.mode == Mode::Text { s.theme.name() } else { s.mode.label() };
         c = c.child(group(name).child(ticket_settings(s)));
@@ -971,7 +963,7 @@ fn gallery(s: &App) -> El {
         let on = s.desk.gallery == Gallery::Family(family);
         chips = chips.child(control(&format!("family-{}", family.label()), family.label(), on, move |s, _| s.desk.gallery = if on { Gallery::Open } else { Gallery::Family(family) }).px(12.0).child(words(family.label(), on)));
     }
-    let mut page = col().w_full().gap(14.0).child(cards).child(group("My labels").child(preset_section(s))).child(head("More, from today's app")).child(chips);
+    let mut page = col().w_full().gap(14.0).child(cards).child(group("").child(preset_section(s))).child(head("Ready-made tickets")).child(chips);
     if let Gallery::Family(family) = s.desk.gallery {
         let mut tiles = row().w_full().flex_wrap().gap(GAP);
         for theme in render::themes_for(render::Target::Pocket).into_iter().filter(|t| t.family() == Some(family) && *t != Theme::Plain) {

@@ -1920,6 +1920,7 @@ impl App {
     /// on its first frame. Called from [`App::make_theme_thumbs`], which runs at startup and on the
     /// first live frames.
     pub fn make_icon_thumbs(&mut self) {
+        self.make_shapes();
         if !self.icon_thumbs.is_empty() {
             return;
         }

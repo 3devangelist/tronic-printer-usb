@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
 
-use crate::app::desk::{Panel, Template};
+use crate::app::desk::{Gallery, Panel, Template};
 use crate::app::{App, RightSection};
 
 const TITLE: &str = app::APP_NAME;
@@ -176,7 +176,13 @@ fn setup(s: &mut App, waker: Waker) {
     }
     if !s.classic {
         // The caret is on the paper from the start: the first thing to do is write.
-        s.pick_line(0);
+        // A snapshot's scene has already chosen its lines.
+        if !s.lines.iter().any(|l| l.picked) {
+            s.pick_line(0);
+        }
+        if s.desk.gallery != Gallery::Closed {
+            s.make_samples();
+        }
     }
     profile("palette", t);
     t = Instant::now();

@@ -119,7 +119,7 @@ impl Paragraph {
             let mut p = Paragraph::from_spec(spec).map_err(at)?;
             p.deco = match spec.decoration.trim() {
                 "" => None,
-                "same" => Some(list.last().and_then(|p| p.deco).ok_or_else(|| at("there is no decoration before it to go on with".into()))?),
+                "same" => Some(list.iter().rev().find_map(|p| p.deco).ok_or_else(|| at("there is no decoration before it to go on with".into()))?),
                 name => {
                     let shape = Shape::by_id(name).ok_or_else(|| at(format!("unknown decoration '{name}' (use {}, or same)", Shape::ALL.map(Shape::id).join(", "))))?;
                     Some(Deco { id: i as u32 + 1, shape, filled: spec.filled, thick: shape::USUAL_THICK })
