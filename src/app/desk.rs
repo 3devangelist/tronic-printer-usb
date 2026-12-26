@@ -261,15 +261,10 @@ impl App {
         let (a, b) = line.text.range();
         let (a, b) = (index_at(&line.text.text, a), index_at(&line.text.text, b));
         let mut out: Vec<(f32, f32, f32, f32)> = Vec::new();
-        for pair in spot.2.get(a..=b.min(spot.2.len().saturating_sub(1))).unwrap_or_default().windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            // The last character of a line that wraps: the next one is a line further down.
-            if to.y != from.y || to.x <= from.x {
-                continue;
-            }
+        for s in spot.2.get(a..b.min(spot.2.len())).unwrap_or_default().iter().filter(|s| s.w > 0.0) {
             match out.last_mut() {
-                Some(last) if last.1 == from.y && (last.0 + last.2 - from.x).abs() < 0.5 => last.2 = to.x - last.0,
-                _ => out.push((from.x, from.y, to.x - from.x, from.h)),
+                Some(last) if last.1 == s.y && (last.0 + last.2 - s.x).abs() < 0.5 => last.2 = s.x + s.w - last.0,
+                _ => out.push((s.x, s.y, s.w, s.h)),
             }
         }
         out
@@ -281,7 +276,7 @@ impl App {
         let far = |s: &Spot| off(&s.1, y) * 4.0 + off(&s.0, x);
         let spots = &self.desk.spots[..self.desk.spots.len().min(self.lines.len())];
         let (line, spot) = spots.iter().enumerate().min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))?;
-        let away = |s: &Stop| (s.y - y).max(y - s.y - s.h).max(0.0) * 1000.0 + (s.x - x).abs();
+        let away = |s: &Stop| (s.y - s.over - y).max(y - s.y - s.h - s.over).max(0.0) * 1000.0 + (s.x - x).abs();
         let index = spot.2.iter().enumerate().min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b))).map_or(0, |(i, _)| i);
         Some((line, index))
     }
@@ -289,15 +284,12 @@ impl App {
     /// The code, picture or divider under a point of a line, by the character it is.
     fn object_under(&self, line: usize, x: f32, y: f32) -> Option<(Range<usize>, Object)> {
         let stops = &self.desk.spots.get(line)?.2;
-        let index = stops.windows(2).position(|p| p[0].y == p[1].y && x >= p[0].x && x < p[1].x && self.row_holds(line, y))?;
+        let on_row = stops.get(self.hit(x, y)?.1)?.y;
+        let index = stops.iter().position(|s| s.y == on_row && x >= s.x && x < s.x + s.w)?;
         let text = &self.lines.get(line)?.text;
         let (from, to) = (byte_at(&text.text, index), byte_at(&text.text, index + 1));
         let (range, name) = text.pills().find(|(r, _)| r.start < to && r.end > from)?;
         Some((range, Object::parse(name)?))
-    }
-
-    fn row_holds(&self, line: usize, y: f32) -> bool {
-        self.desk.spots.get(line).is_some_and(|s| y >= s.1.start as f32 && y <= s.1.end as f32)
     }
 
     /// A press on the paper, at a point of the ticket: the caret goes there. Two clicks take a word,

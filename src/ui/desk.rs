@@ -1087,6 +1087,57 @@ mod tests {
     }
 
     #[test]
+    fn a_click_puts_the_caret_and_the_keys_write_there() {
+        let mut rt = window((1180.0, 820.0), |s| {
+            s.lines[0].write("Hello");
+            s.touch();
+        });
+        let sheet = rect(&rt, "sheet");
+        let press = |rt: &mut rune::Runtime<App>, x: f32, y: f32| {
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let key = |rt: &mut rune::Runtime<App>, key: rune::Key| {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            rt.state.refresh();
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        };
+        // By the left edge of the paper: before the first letter.
+        press(&mut rt, sheet[0] + 20.0, sheet[1] + 40.0);
+        key(&mut rt, rune::Key::Text("O".into()));
+        assert_eq!(rt.state.lines[0].words(), "OHello");
+        key(&mut rt, rune::Key::Enter);
+        assert_eq!(rt.state.lines.iter().map(|l| l.words()).collect::<Vec<_>>(), ["O", "Hello"]);
+        key(&mut rt, rune::Key::Text("x".into()));
+        assert_eq!(rt.state.lines[1].words(), "xHello", "the new line has the keys");
+        key(&mut rt, rune::Key::Up);
+        key(&mut rt, rune::Key::End);
+        key(&mut rt, rune::Key::Text("K".into()));
+        assert_eq!(rt.state.lines[0].words(), "OK");
+        // "+" divides the line, and the keys go to the new part.
+        let [x, y, w, h] = rect(&rt, "divide");
+        press(&mut rt, x + w / 2.0, y + h / 2.0);
+        key(&mut rt, rune::Key::Text("2".into()));
+        assert!(rt.state.lines[1].beside && rt.state.lines[1].words() == "2", "{:?}", rt.state.lines[1].words());
+        // A pictogram from its panel goes after it, and writing goes on.
+        let [x, y, w, h] = rect(&rt, "add-icon");
+        press(&mut rt, x + w / 2.0, y + h / 2.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let [x, y, w, h] = rect(&rt, "icon-balloon-fill");
+        press(&mut rt, x + w / 2.0, y + h / 2.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        key(&mut rt, rune::Key::Text("!".into()));
+        assert_eq!(rt.state.lines[1].words(), "2:balloon-fill:!");
+    }
+
+    #[test]
     fn the_old_column_and_the_settings_of_the_app_are_gone() {
         for size in [(1180.0, 820.0), (868.0, 629.0)] {
             let rt = window(size, |_| {});

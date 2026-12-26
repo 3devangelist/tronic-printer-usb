@@ -35,10 +35,15 @@ It is not affiliated with Lidl or Tronic.
 
 ### What it does
 
-- **Text**: plain, with a choice of fonts, sizes and alignment, or dressed as a receipt, a ticket, a
-  form and many other designs. The preview shows the exact black and white dots.
-- **Image**: pictures from a file or a folder, with brightness, contrast, rotation and crop.
-- **Codes**: QR, Code 128, Code 39 and EAN-13.
+- **You write on the paper itself.** Each line has its own font, size, alignment and ink, and "+" divides
+  it into parts: an item and its price, a pictogram and a name.
+- **Inside the text**: pictograms, QR codes, barcodes (Code 128, Code 39, EAN-13), pictures and dividers
+  go where the cursor is, like letters.
+- **Decorations**: a heart, a star, a tag and six other shapes round one line or several.
+- **Rotate 90°**: prints along the paper, for long labels, as long as the text or a length you choose.
+- **Templates** to fill in: a receipt, a gift tag, a spice jar, your own saved labels, and the ready-made
+  tickets of the original app.
+- It fits small screens (from 800 × 560).
 - **Terminal**: prints the output of a command (`dir | tronic-print`).
 - **MCP server**: an AI assistant can print too. See [below](#ai-assistants-mcp).
 
@@ -180,10 +185,15 @@ Não está afiliado com o Lidl nem com a Tronic.
 
 ### O que faz
 
-- **Text** (texto): simples, com escolha de fonte, tamanho e alinhamento, ou vestido de talão, bilhete,
-  formulário e muitos outros desenhos. A pré-visualização mostra os pontos pretos e brancos exatos.
-- **Image** (imagem): imagens de um ficheiro ou de uma pasta, com brilho, contraste, rotação e recorte.
-- **Codes** (códigos): QR, Code 128, Code 39 e EAN-13.
+- **Escreves no próprio papel.** Cada linha tem a sua fonte, tamanho, alinhamento e tinta, e o "+"
+  divide-a em partes: um artigo e o preço, um pictograma e um nome.
+- **Dentro do texto**: pictogramas, códigos QR, códigos de barras (Code 128, Code 39, EAN-13), imagens e
+  divisórias entram onde está o cursor, como letras.
+- **Decorações**: um coração, uma estrela, uma etiqueta e mais seis formas à volta de uma ou várias linhas.
+- **Rotate 90°**: imprime ao comprido, para etiquetas longas, do tamanho do texto ou do que escolheres.
+- **Templates** (modelos) para preencher: recibo, etiqueta de prenda, frasco de especiarias, as tuas
+  etiquetas guardadas e os bilhetes prontos da app original.
+- Cabe em ecrãs pequenos (a partir de 800 × 560).
 - **Terminal**: imprime o resultado de um comando (`dir | tronic-print`).
 - **Servidor MCP**: um assistente de IA também pode imprimir. Ver [abaixo](#assistentes-de-ia-mcp).
 

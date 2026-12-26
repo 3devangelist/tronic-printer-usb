@@ -158,7 +158,7 @@ impl Paragraph {
                 Align::Center => width as f32 / 2.0,
                 Align::Right => width as f32 - MARGIN_X,
             };
-            let stops = vec![Stop { x, y: 0.0, h: asked * 1.2 }; self.text.chars().count() + 1];
+            let stops = vec![Stop { x, h: asked * 1.2, ..Stop::default() }; self.text.chars().count() + 1];
             return Ok((Bitmap::blank_at(width, (asked * 1.2) as usize), Vec::new(), stops));
         }
         // Pictograms are characters of the line: same size, same alignment, same band.
@@ -369,7 +369,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         .map(|i| {
             let r = row_at(i);
             let (dx, dy) = (text_cells[i].0 as f32, (tops[r] + above[r] + (content[r] - inks[i].0.height) / 2) as f32);
-            let stops = inks[i].2.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, h: s.h }).collect();
+            let stops = inks[i].2.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, ..*s }).collect();
             (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops)
         })
         .collect();
@@ -412,7 +412,7 @@ pub fn sheet(list: &[Paragraph]) -> Result<(Bitmap, Vec<Spot>), String> {
 
 /// The spots moved by `dx`, `dy`.
 fn moved(spots: Vec<Spot>, dx: usize, dy: usize) -> Vec<Spot> {
-    let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, h: s.h };
+    let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, ..s };
     spots.into_iter().map(|(x, y, stops)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect())).collect()
 }
 

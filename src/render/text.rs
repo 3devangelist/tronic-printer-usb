@@ -493,12 +493,15 @@ fn lay(font: &Font, text: &str, opts: &TextOpts, room: f32) -> (f32, Vec<Mark>) 
 /// The box of an object on its ticket: left, top, width, height.
 pub(super) type ObjectBox = (usize, usize, usize, usize);
 
-/// A place the caret can stand: its column, and the top and height of its line, in dots.
+/// A place the caret can stand: its column, and the top and height of its line, in dots. Also how wide
+/// the character after it is, and how far a tall code or picture makes the line go over and under.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stop {
     pub x: f32,
     pub y: f32,
     pub h: f32,
+    pub w: f32,
+    pub over: f32,
 }
 
 /// What [`lay_with_icons`] sets out: the height, the ink, the boxes of the objects, and a stop before
@@ -553,8 +556,8 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: 
         let baseline = metrics.ascent.ceil() + (top + (tall - step) / 2.0).round();
         for (k, &c) in line.iter().enumerate() {
             let wide = advance(font, c, px, objects);
-            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step };
-            stops.push(last);
+            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step, w: 0.0, over: (tall - step) / 2.0 };
+            stops.push(Stop { w: wide.min((room - x).max(0.0)), ..last });
             last.x = (x + wide).min(room);
             // The spaces a line ends with are not drawn, but the caret walks through them.
             if k >= end {
@@ -582,7 +585,7 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: 
             x += wide;
         }
         if line.is_empty() {
-            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step };
+            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step, w: 0.0, over: (tall - step) / 2.0 };
         }
         if *ends {
             stops.push(last);
