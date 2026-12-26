@@ -1088,6 +1088,38 @@ mod tests {
     }
 
     #[test]
+    fn a_new_window_writes_without_a_click() {
+        let mut app = App { classic: false, ..App::default() };
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        app.images = Some(rune::ImageCache::new(waker));
+        app.open_desk();
+        // As at a real start: the first pictures come before the paper is drawn.
+        let mut rt = rune::Runtime::new(app, view, (868.0, 629.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        rt.frame(1.0 / 60.0);
+        rt.state.touch();
+        rt.state.refresh();
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent { key: rune::Key::Text("H".into()), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.lines[0].words(), "H");
+    }
+
+    #[test]
+    fn the_indicator_says_that_a_label_came_out() {
+        let mut app = App { classic: false, link: crate::app::Link::Online("Tronic".into()), ..App::default() };
+        let said = |app: &App| indicator_lines(app, &app.printer_view()).1;
+        assert!(!said(&app).contains("Printed"));
+        app.printing = crate::app::Printing::Running { progress: 0.4 };
+        assert!(indicator_lines(&app, &app.printer_view()).0.contains("40%"));
+        app.printing = crate::app::Printing::Done { at: 1.0 };
+        assert!(said(&app).contains("Printed"));
+    }
+
+    #[test]
     fn a_click_puts_the_caret_and_the_keys_write_there() {
         let mut rt = window((1180.0, 820.0), |s| {
             s.lines[0].write("Hello");

@@ -1721,7 +1721,9 @@ fn indicator_lines(s: &App, view: &PrinterView) -> (String, String) {
         PrinterView::Waiting => (s.waiting_title().to_string(), voice::waiting_detail(s.went_away).to_string()),
         PrinterView::Detected => {
             let state = s.info.state.map_or("on the USB cable", |state| state.summary());
-            (voice::DETECTED.to_string(), state.to_string())
+            // A short label is out before anyone looks up: say that it went.
+            let printed = s.printing.done_at().is_some() && matches!(state, "ready" | "on the USB cable");
+            (voice::DETECTED.to_string(), if printed { "Printed, ready for more" } else { state }.to_string())
         }
         PrinterView::Printing(p) => (format!("Printing {:.0}%", p * 100.0), voice::printing(*p).to_string()),
         PrinterView::Trouble(why) => (voice::TROUBLE.to_string(), why.clone()),

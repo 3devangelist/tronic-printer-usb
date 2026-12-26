@@ -175,11 +175,7 @@ fn setup(s: &mut App, waker: Waker) {
         style::set_palette(id);
     }
     if !s.classic {
-        // The caret is on the paper from the start: the first thing to do is write.
-        // A snapshot's scene has already chosen its lines.
-        if !s.lines.iter().any(|l| l.picked) {
-            s.pick_line(0);
-        }
+        s.open_desk();
         if s.desk.gallery != Gallery::Closed {
             s.make_samples();
         }

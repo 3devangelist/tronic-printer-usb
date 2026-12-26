@@ -235,6 +235,16 @@ impl App {
         }
     }
 
+    /// The caret is on the paper from the start: the first thing to do is write. A snapshot's scene
+    /// has already chosen its lines, and a new app its only one: they still need the keys.
+    pub fn open_desk(&mut self) {
+        if self.lines.iter().any(|l| l.picked) {
+            self.focus_line();
+        } else {
+            self.pick_line(0);
+        }
+    }
+
     /// Put the caret before character `index` of a line, picking that line alone.
     pub fn place_caret(&mut self, line: usize, index: usize) {
         self.pick_line(line);
