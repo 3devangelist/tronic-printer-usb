@@ -122,6 +122,7 @@ Rust on your PC, fork the repository and let GitHub Actions build it.
 - Windows only for now. Linux is planned.
 - Only the Tronic 5890. Other printers, even similar ones, are untested.
 - The roll is 58 mm wide and the print 48 mm (384 dots), black and white only.
+  We are testing grays: [first test](docs/GRAY-TEST-1.md#english).
 - The app is in English.
 
 ### What changed from the original
@@ -267,6 +268,7 @@ Rust no PC, faz um fork do repositório e deixa o GitHub Actions compilar.
 - Por agora, só Windows. O Linux está planeado.
 - Só a Tronic 5890. Outras impressoras, mesmo parecidas, não foram testadas.
 - O rolo tem 58 mm de largura e a impressão 48 mm (384 pontos), só a preto e branco.
+  Estamos a testar cinzentos: [primeiro teste](docs/GRAY-TEST-1.md#português).
 - A app está em inglês.
 
 ### O que muda em relação ao original
