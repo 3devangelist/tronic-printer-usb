@@ -354,9 +354,37 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
+            stand_in(&mut db);
             Arc::new(db)
         })
         .clone()
+}
+
+/// The families the templates ask for, each with what may stand in for it, best match first. The
+/// Liberation and Nimbus ones have the very same letter widths, so a line breaks where it should.
+const STAND_INS: [(&str, &[&str]); 3] = [
+    ("Arial", &["Liberation Sans", "Arimo", "Nimbus Sans", "Helvetica", "DejaVu Sans", "Noto Sans"]),
+    ("Courier New", &["Liberation Mono", "Cousine", "Nimbus Mono PS", "Courier", "DejaVu Sans Mono", "Noto Sans Mono"]),
+    // What `usvg` falls back on for any family it cannot find.
+    ("Times New Roman", &["Liberation Serif", "Tinos", "Nimbus Roman", "Times", "DejaVu Serif", "Noto Serif", "Liberation Sans", "DejaVu Sans", "Noto Sans"]),
+];
+
+/// Windows has the families the templates name; Linux mostly does not, and `usvg` then prints no
+/// text at all. The faces of the best stand-in are entered a second time under the missing name.
+fn stand_in(db: &mut usvg::fontdb::Database) {
+    for (wanted, candidates) in STAND_INS {
+        let of = |db: &usvg::fontdb::Database, family: &str| -> Vec<usvg::fontdb::FaceInfo> {
+            db.faces().filter(|f| f.families.iter().any(|(name, _)| name == family)).cloned().collect()
+        };
+        if !of(db, wanted).is_empty() {
+            continue;
+        }
+        let Some(faces) = candidates.iter().map(|c| of(db, c)).find(|faces| !faces.is_empty()) else { continue };
+        for mut face in faces {
+            face.families = vec![(wanted.to_string(), usvg::fontdb::Language::English_UnitedStates)];
+            db.push_face_info(face);
+        }
+    }
 }
 
 /// The rendered pixels as the head's 1-bit dots: dark and opaque is ink, the rest is paper.
@@ -383,6 +411,18 @@ mod tests {
     /// How many dots of the bitmap are ink.
     fn inked(b: &Bitmap) -> usize {
         (0..b.height).flat_map(|y| (0..b.width).map(move |x| (x, y))).filter(|&(x, y)| b.get(x, y)).count()
+    }
+
+    #[test]
+    fn the_families_the_templates_name_are_there_on_every_system() {
+        use usvg::fontdb::{Family, Query, Weight};
+        let db = fonts();
+        for (family, _) in STAND_INS {
+            for weight in [Weight::NORMAL, Weight::BOLD] {
+                let found = db.query(&Query { families: &[Family::Name(family)], weight, ..Query::default() });
+                assert!(found.is_some(), "{family} {weight:?}: its text would not print");
+            }
+        }
     }
 
     #[test]
