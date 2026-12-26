@@ -344,7 +344,6 @@ fn scene_icon(s: &mut App) {
         p.px = render::rich::points_to_dots(22.0);
         p.align = render::Align::Center;
     });
-    s.refresh();
 }
 
 fn scene_theme(s: &mut App) {
