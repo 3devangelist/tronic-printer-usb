@@ -31,7 +31,20 @@ finest dots.
 
 <img src="gray-test-1/4-strip-and-8.jpg" width="420" alt="Scan: test strip, portrait 8 and its separate passes">
 
-<!-- last-scans-en -->
+**The last ones: 0 (normal, one pass), 9, 10 and 11, and the heat and speed squares.** The normal print
+is much darker, and the hair, the beard and the jumper close up. In 9, 10 and 11 the dark areas keep more
+detail; 9 has almost no real black. The squares show `CALOR 0` (heat) darker than `NORMAL`, and the two
+speeds (`VEL`) the same.
+
+<img src="gray-test-1/5-last-ones.jpg" width="600" alt="Scan: portraits 9, 9.1, 9.2, 10, 0 and 11, and the heat and speed squares">
+
+Marker positions, from 0 (black end) to 255 (white end):
+
+| Print | Black | Gray | White |
+|---|---|---|---|
+| 9 | 0 | 42 | 225 |
+| 10 | 27 | 94 | 220 |
+| 11 | 27 | 161 | 220 |
 
 ### Measured on paper
 
@@ -67,7 +80,7 @@ feature: try it at your own risk, at the lightest density, and stop if the print
 
 ### Next
 
-1. Correct the preview with new scans.
+1. Correct the preview with these last scans.
 2. Tune the thresholds with more than one photo.
 
 ---
@@ -89,7 +102,18 @@ São as mesmas [imagens de cima](#the-scans), por esta ordem:
   testes seguintes usaram os pontos mais finos.
 - **1B a 7: pontos finos.** Sete maneiras de distribuir os pontos, todas a 16 linhas por milímetro.
 - **Tira de medida, a 8 e as três passagens dela separadas (8.1, 8.2 e 8.3).**
-<!-- last-scans-pt -->
+- **As últimas: a 0 (normal, uma passagem), a 9, a 10 e a 11, e os quadrados do calor e da velocidade.** A
+  normal sai muito mais escura, e o cabelo, a barba e a camisola fecham. Na 9, na 10 e na 11 as zonas
+  escuras guardam mais detalhe; a 9 quase não tem preto a sério. Nos quadrados, `CALOR 0` sai mais escuro
+  do que `NORMAL`, e as duas velocidades (`VEL`) saem iguais.
+
+Posição dos marcadores, de 0 (ponta do preto) a 255 (ponta do branco):
+
+| Foto | Preto | Cinza | Branco |
+|---|---|---|---|
+| 9 | 0 | 42 | 225 |
+| 10 | 27 | 94 | 220 |
+| 11 | 27 | 161 | 220 |
 
 ### O que medimos no papel
 
@@ -126,5 +150,5 @@ experimenta por tua conta e risco, com a força mais leve, e para se a impressor
 
 ### A seguir
 
-1. Corrigir a pré-visualização com digitalizações novas.
+1. Corrigir a pré-visualização com estas últimas digitalizações.
 2. Afinar os limites com mais do que uma foto.
