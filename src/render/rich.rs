@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(spots.len(), hello().len());
         assert_eq!((spots[0].1.start, spots.last().unwrap().1.end), (0, out.bitmap.height));
         assert!(spots.windows(2).all(|w| w[0].1.end == w[1].1.start), "one under the other: {spots:?}");
-        assert!(spots.iter().all(|(x, _)| *x == (0..WIDTH_DOTS)));
+        assert!(spots.iter().all(|(x, ..)| *x == (0..WIDTH_DOTS)));
 
         // A code above moves them down, a code on the left moves them right.
         let above = QrAttach { place: attach::QrPlace::Above, ..QrAttach::new("hi") };

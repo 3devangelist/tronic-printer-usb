@@ -579,7 +579,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
     for (i, (line, spot)) in spots().enumerate().filter(|(i, (l, _))| l.picked || *i == s.line_at) {
         let (x, y) = at(spot.0.start as f32, spot.1.start as f32);
         let (w, h) = (spot.0.len() as f32 * z, spot.1.len() as f32 * z);
-        let frame = el().key(format!("picked-{i}")).absolute(x - 2.0, y - 1.0).size(w + 4.0, h + 2.0).radius(5.0).border(2.0, style::picked());
+        let frame = el().key(format!("picked-{i}")).absolute(x - 2.0, y - 1.0).size(w + 4.0, h + 2.0).radius(5.0).border(2.0, coral());
         out.push(if several && line.picked { frame.fill(coral().alpha(0.18)) } else { frame }.a11y_hidden().inert());
     }
     for (x, y, w, h) in s.selection_boxes() {
