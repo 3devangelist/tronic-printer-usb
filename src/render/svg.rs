@@ -15,6 +15,7 @@ use resvg::{tiny_skia, usvg};
 use super::draw;
 use super::label;
 use super::inline::Object;
+use super::pictures;
 use crate::protocol::Bitmap;
 
 /// A pixel has to be at least this opaque to be ink. The anti-aliased edge of a shape fades out,
@@ -125,11 +126,26 @@ pub fn icon_source(name: &str) -> Option<&'static str> {
     ICONS.iter().find(|(n, _)| *n == name).map(|(_, source)| *source)
 }
 
+/// The name of a pictogram, kept, or `None` when there is none called that: the first ones, the emoji
+/// and the spices.
+pub fn icon_named(name: &str) -> Option<&'static str> {
+    icon_index(name).map(icon_name_at)
+}
+
+/// Its place: the first ones, then the rest.
+fn icon_index(name: &str) -> Option<usize> {
+    ICONS.iter().position(|(n, _)| *n == name).or_else(|| pictures::index_of(name).map(|i| i + ICONS.len()))
+}
+
+fn icon_name_at(index: usize) -> &'static str {
+    ICONS.get(index).map_or_else(|| pictures::all()[index - ICONS.len()].name, |(name, _)| *name)
+}
+
 /// A part of a text that may hold pictograms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece<'a> {
     Text(&'a str),
-    /// The name of one of [`ICONS`].
+    /// The name of a pictogram, see [`icon_named`].
     Icon(&'static str),
     /// What stands between the colons for a code, a picture or a divider (see `inline::Object`).
     Object(&'a str),
@@ -147,7 +163,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
     while let Some(open) = text[at..].find(':').map(|i| at + i) {
         let Some(close) = text[open + 1..].find(':').map(|i| open + 1 + i) else { break };
         let name = &text[open + 1..close];
-        if let Some((name, _)) = ICONS.iter().find(|(n, _)| *n == name) {
+        if let Some(name) = icon_named(name) {
             if from < open {
                 out.push(Piece::Text(&text[from..open]));
             }
@@ -175,13 +191,14 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 /// The characters pictograms take while a text is laid out: private ones, that no font means.
 const ICON_CHARS: u32 = 0xE000;
 
-/// The characters the codes and pictures of a text take, in the order they come.
-const OBJECT_CHARS: u32 = 0xF000;
+/// The characters the codes and pictures of a text take, in the order they come. The ones from 0xF000 on
+/// are left alone: typefaces of symbols keep their signs there.
+const OBJECT_CHARS: u32 = 0xEC00;
 
 /// The text with one character for each pictogram and each object, as `text::flow` draws them, and
 /// the objects.
 pub(super) fn with_icon_chars(text: &str) -> (String, Vec<Object>) {
-    let char_of = |name: &str| ICONS.iter().position(|(n, _)| *n == name).and_then(|i| char::from_u32(ICON_CHARS + i as u32));
+    let char_of = |name: &str| icon_index(name).and_then(|i| char::from_u32(ICON_CHARS + i as u32));
     let (mut out, mut objects) = (String::with_capacity(text.len()), Vec::new());
     for piece in pieces(text) {
         match piece {
@@ -200,17 +217,18 @@ pub(super) fn with_icon_chars(text: &str) -> (String, Vec<Object>) {
 
 /// The object a character stands for, by its place in the text.
 pub(super) fn object_of_char(c: char) -> Option<usize> {
-    (c as u32).checked_sub(OBJECT_CHARS).map(|i| i as usize).filter(|i| *i < 0x800)
+    (c as u32).checked_sub(OBJECT_CHARS).map(|i| i as usize).filter(|i| *i < 0x400)
 }
 
 /// The pictogram a character stands for.
 pub(super) fn icon_of_char(c: char) -> Option<&'static str> {
-    ICONS.get((c as u32).checked_sub(ICON_CHARS)? as usize).map(|(name, _)| *name)
+    let index = (c as u32).checked_sub(ICON_CHARS)? as usize;
+    (index < ICONS.len() + pictures::all().len()).then(|| icon_name_at(index))
 }
 
 /// Render a vendored icon into a `dots × dots` bitmap. Bootstrap Icons declare a 16 × 16 page;
 /// growing that page to `dots` lets their viewBox scale the shape, the way the icon sheet does.
-/// A name outside [`ICONS`], or a size outside 8..=128, is an error rather than a panic.
+/// A name that is no pictogram, or a size outside 8..=128, is an error rather than a panic.
 pub fn icon_bitmap(name: &str, dots: u32) -> Result<Bitmap, String> {
     if !(8..=128).contains(&dots) {
         return Err(format!("an icon size must be between 8 and 128 dots, got {dots}"));
@@ -220,9 +238,31 @@ pub fn icon_bitmap(name: &str, dots: u32) -> Result<Bitmap, String> {
 
 /// [`icon_bitmap`] at any size: a pictogram inside a text is as big as its letters.
 pub(super) fn icon_at(name: &str, dots: u32) -> Result<Bitmap, String> {
-    let source = icon_source(name).ok_or_else(|| format!("unknown icon: {name}"))?;
-    let scaled = source.replacen("width=\"16\" height=\"16\"", &format!("width=\"{dots}\" height=\"{dots}\""), 1);
-    render_svg(&scaled, dots, dots)
+    render_svg(&icon_page(name, dots)?, dots, dots)
+}
+
+/// A pictogram as an SVG `side` dots wide.
+fn icon_page(name: &str, side: u32) -> Result<String, String> {
+    if let Some(source) = icon_source(name) {
+        return Ok(source.replacen("width=\"16\" height=\"16\"", &format!("width=\"{side}\" height=\"{side}\""), 1));
+    }
+    pictures::by_name(name).map(|p| p.source(side)).ok_or_else(|| format!("unknown icon: {name}"))
+}
+
+/// A pictogram as the window shows it: smooth, not in the dots of the printer.
+pub fn icon_smooth(name: &str, side: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    smooth(&icon_page(name, side)?, side, side)
+}
+
+/// A drawing in all its shades, as straight RGBA for the window. It is made to the size of the page.
+pub fn smooth(source: &str, width: u32, height: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    Ok(straight(&raster(source, width, height)?))
+}
+
+/// The pixels with their colour apart from their opacity.
+pub(super) fn straight(pixmap: &tiny_skia::Pixmap) -> (u32, u32, Vec<u8>) {
+    let px = pixmap.pixels().iter().map(|p| p.demultiply()).flat_map(|c| [c.red(), c.green(), c.blue(), c.alpha()]).collect();
+    (pixmap.width(), pixmap.height(), px)
 }
 
 /// Rasterise `source` into a `width × height` bitmap: an opaque, dark pixel becomes a black dot and
@@ -253,12 +293,16 @@ const FIT_FLOOR: f32 = 22.0;
 /// Draw `source` as it is, one user unit to one dot. [`render_svg`] wraps this with the fitting
 /// pass; this is the pass itself, and the one used to measure the line on its own.
 fn render_plain(source: &str, width: u32, height: u32) -> Result<Bitmap, String> {
+    Ok(ink(&raster(source, width, height)?, width as usize, height as usize))
+}
+
+fn raster(source: &str, width: u32, height: u32) -> Result<tiny_skia::Pixmap, String> {
     let mut options = usvg::Options::default();
     options.fontdb = fonts();
     let tree = usvg::Tree::from_str(source, &options).map_err(|e| format!("this SVG cannot be read: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| format!("cannot make a {width} × {height} picture"))?;
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
-    Ok(ink(&pixmap, width as usize, height as usize))
+    Ok(pixmap)
 }
 
 /// A `<text>` that says where its own line may live: the whole element, its declared `font-size`,
@@ -437,7 +481,7 @@ pub fn escape(s: &str) -> String {
 /// The system fonts, loaded once for the whole process: `usvg` starts with none (its text would
 /// vanish without a word) and reading the font folders takes long enough to notice on every
 /// redraw of the preview.
-fn fonts() -> Arc<usvg::fontdb::Database> {
+pub(super) fn fonts() -> Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {

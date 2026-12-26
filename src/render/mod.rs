@@ -5,11 +5,13 @@
 pub mod attach;
 mod codes;
 pub mod draw;
+pub mod faces;
 mod frame;
 pub mod inline;
 mod dither;
 pub mod label;
 mod picture;
+pub mod pictures;
 pub mod presets;
 pub mod rich;
 pub mod shape;

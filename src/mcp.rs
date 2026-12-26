@@ -5,8 +5,11 @@
 
 use serde_json::{Value, json};
 
-use crate::jobspec::{is_reserved, Job, ParagraphSpec, QrSpec, FONTS, PICTOGRAMS, THEMES};
+use crate::jobspec::{is_reserved, Job, ParagraphSpec, QrSpec, FONTS, PICTOGRAMS, SHAPES, THEMES};
 use crate::mcp_setup::SERVER_NAME;
+
+/// The spices of `render::pictures`, for the assistant to choose from. A test keeps them in step.
+pub const SPICES: &str = "cinnamon, star-anise, cloves, nutmeg, vanilla, cardamom, ginger, turmeric, chilli, bell-pepper, pepper, cumin, bay-leaf, oregano, basil, rosemary, thyme, parsley, coriander, mint, sage, dill, garlic, onion, salt, sugar, flour, rice, lentils, beans, coffee-beans, tea, cocoa, honey, olive-oil, lemon, almonds, walnuts, hazelnuts, cashews, peanuts, mustard";
 
 /// The MCP revision answered when the client does not ask for one we know.
 pub const PROTOCOL: &str = "2024-11-05";
@@ -54,6 +57,7 @@ pub fn tools() -> Value {
             "caption": { "type": "string", "description": "A line printed under the code." }
         }
     });
+    let shapes: Vec<&str> = SHAPES.into_iter().chain(["same"]).collect();
     json!([
         {
             "name": "print_text",
@@ -64,21 +68,21 @@ pub fn tools() -> Value {
                     "type": "array", "minItems": 1, "maxItems": 40,
                     "description": "Instead of text: paragraphs that each have their own look, like in a word processor. Not with a theme. Neighbours with invert make one black band. A word too long for the line shrinks its paragraph, to half the size at most.",
                     "items": { "type": "object", "required": ["text"], "properties": {
-                        "text": { "type": "string", "description": format!("New lines are kept; empty leaves a blank line. A name between colons, like :heart-fill:, prints a pictogram as a character of the text. In the same way :qr=small=example.com: puts a QR code (small, medium or large), :barcode=code128=12345: a barcode (code128, code39 or ean13), :picture=20=C%3A/photo.png: a picture file 20 mm wide, and :divider: a dashed line; write a colon inside them as %3A and a percent sign as %25. Pictograms: {}.", PICTOGRAMS.join(", ")) },
-                        "font": { "type": "string", "enum": FONTS, "description": "Default sans." },
+                        "text": { "type": "string", "description": format!("New lines are kept; empty leaves a blank line. A name between colons, like :heart-fill:, prints a pictogram as a character of the text. In the same way :qr=small=example.com: puts a QR code (small, medium or large), :barcode=code128=12345: a barcode (code128, code39 or ean13), :picture=20=C%3A/photo.png: a picture file 20 mm wide, and :divider: a dashed line; write a colon inside them as %3A and a percent sign as %25. Pictograms: {}. Spices and foods: {SPICES}. Every emoji too, by its English name with hyphens: :grinning-face:, :dog-face:, :red-heart:, and :flag-pt: for a flag. A name that does not exist prints as it is written.", PICTOGRAMS.join(", ")) },
+                        "font": { "type": "string", "description": format!("Default sans. The name of any typeface installed on this computer (Arial, Segoe Print), or one of: {}.", FONTS.join(", ")) },
                         "size": size.clone(),
                         "align": align.clone(),
                         "bold": { "type": "boolean" },
                         "invert": { "type": "boolean", "description": "White on a black band." },
                         "beside": { "type": "boolean", "description": "On the same row as the paragraph before it, to its right: an item and its price, a pictogram and its name." },
                         "share": { "type": "number", "minimum": 0.05, "maximum": 20, "description": "How much of the row it takes next to the others on it. Default 1: a 3 beside a 1 takes three quarters." },
-                        "decoration": { "type": "string", "enum": ["heart", "star", "oval", "box", "seal", "bubble", "tag", "ribbon", "cloud", "same"], "description": "A shape drawn round it. same puts it inside the shape of the paragraph before, so one shape goes round several." },
-                        "filled": { "type": "boolean", "description": "The shape is black with white text, instead of an outline." } } }
+                        "decoration": { "type": "string", "enum": shapes, "description": "A shape drawn round it. The first 11 grow with the text; the others are ornate frames that keep their proportions, so a long text gets smaller inside them. same puts it inside the shape of the paragraph before, so one shape goes round several." },
+                        "filled": { "type": "boolean", "description": "One of the first 11 shapes, black with white text, instead of an outline." } } }
                 },
                 "lengthwise": { "type": "boolean", "description": "Print the paragraphs along the paper, turned 90 degrees, for long labels: 48 mm tall, as long as the text." },
                 "length_mm": { "type": "number", "minimum": 10, "maximum": 300, "description": "With lengthwise: a fixed length. The text shrinks to fit." },
                 "qr": qr.clone(),
-                "font": { "type": "string", "enum": FONTS, "description": "Default sans. Use mono for tables or code." },
+                "font": { "type": "string", "description": format!("Default sans. Use mono for tables or code. The name of any typeface installed on this computer, or one of: {}.", FONTS.join(", ")) },
                 "size": size,
                 "align": align,
                 "invert": { "type": "boolean", "description": "White text on a black background." },

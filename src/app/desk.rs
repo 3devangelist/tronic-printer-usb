@@ -2,6 +2,7 @@
 //! decorations round them, codes and pictures inside the text, the sheet turned along the paper, and
 //! the ready-made labels. State and rules only: `ui::desk` draws it, `render::rich` prints it.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,8 @@ use rune::{Image, TextEdit};
 use super::sticker::{ICON_LABEL, Line, Pen, QrCard};
 use super::{App, Mode};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
+use crate::render::faces;
+use crate::render::pictures::{self, Kind};
 use crate::render::attach::{QrAttach, QrPlace, QrSize};
 use crate::render::inline::{MAX_PICTURE_MM, Object};
 use crate::render::rich::{self, Spot, Stop};
@@ -75,7 +78,7 @@ impl Template {
     pub fn about(self) -> &'static str {
         match self {
             Template::Receipt => "Items, prices and a total",
-            Template::Gift => "To and from, in a heart",
+            Template::Gift => "To and from, in a frame",
             Template::Spice => "Printed lengthwise",
             Template::Blank => "Start from nothing",
         }
@@ -105,7 +108,7 @@ impl Template {
                 out
             }
             Template::Gift => {
-                let deco = Some(Deco { id: 1, shape: Shape::Heart, filled: false, thick: shape::USUAL_THICK });
+                let deco = Some(Deco { id: 1, shape: Shape::named("art-nouveau"), filled: false, thick: shape::USUAL_THICK });
                 vec![
                     Line { deco, ..line("To", 14.0, false, Align::Center) },
                     Line { deco, ..line("Name", 22.0, true, Align::Center) },
@@ -148,8 +151,27 @@ pub struct Desk {
     pub replaces: Option<Range<usize>>,
     /// Small pictures of the ready-made labels, drawn the first time the page is opened.
     pub samples: Vec<Image>,
-    /// The shapes of the decorations, for their buttons, in the order of `Shape::ALL`.
+    /// The shapes of the decorations, for their buttons, in the order of `Shape::all`.
     pub shapes: Vec<Image>,
+    /// The page of the icons that is open, and what is looked for in all of them.
+    pub kind: Kind,
+    pub icon_search: TextEdit,
+    /// The icons drawn so far, by name. One that cannot be drawn is not tried twice.
+    pub tiles: HashMap<&'static str, Option<Image>>,
+    pub font_search: TextEdit,
+    /// The names of the typefaces in their own letters, in ink for a dark row or a light one, with their
+    /// size in points. `None` for a typeface with no letters to write its name.
+    pub names: HashMap<(&'static str, bool), Option<(Image, f32, f32)>>,
+    /// What "−" took out, the last at the end.
+    removed: Vec<Removed>,
+}
+
+/// The sheet before lines were taken out, and the words that were left: Ctrl+Z puts it back only
+/// while nothing else was written.
+struct Removed {
+    lines: Vec<Line>,
+    at: usize,
+    left: Vec<(bool, String)>,
 }
 
 impl Default for Desk {
@@ -172,6 +194,12 @@ impl Default for Desk {
             replaces: None,
             samples: Vec::new(),
             shapes: Vec::new(),
+            kind: Kind::default(),
+            icon_search: TextEdit::new(""),
+            tiles: HashMap::new(),
+            font_search: TextEdit::new(""),
+            names: HashMap::new(),
+            removed: Vec::new(),
         }
     }
 }
@@ -505,8 +533,56 @@ impl App {
         self.sync_lines();
         let first = self.lines.iter().position(|l| l.picked).unwrap_or(self.line_at);
         let picked: Vec<bool> = self.lines.iter().enumerate().map(|(i, l)| l.picked || i == self.line_at).collect();
-        self.drop_lines(|i| picked[i]);
-        self.pick_line(first.saturating_sub(1).min(self.lines.len() - 1));
+        self.take_out(|i| picked[i], first.saturating_sub(1));
+    }
+
+    /// There is something "−" can take out: anything but a lone empty line.
+    pub fn can_remove(&self) -> bool {
+        self.lines.len() > 1 || self.lines.first().is_some_and(|l| !l.text.text.is_empty() || l.deco.is_some())
+    }
+
+    /// "−": the part being typed goes, or the whole line when it has no other part.
+    pub fn remove_part(&mut self) {
+        self.sync_lines();
+        if !self.can_remove() {
+            return;
+        }
+        let at = self.line_at.min(self.lines.len() - 1);
+        let row = self.row_of(at);
+        // The caret stays on the same row while there is one.
+        let next = if row.len() > 1 && at == row.start { at } else { at.saturating_sub(1) };
+        self.take_out(|i| i == at, next);
+    }
+
+    fn take_out(&mut self, gone: impl Fn(usize) -> bool, next: usize) {
+        const KEPT: usize = 50;
+        let (lines, at) = (self.lines.clone(), self.line_at);
+        self.drop_lines(gone);
+        self.place_caret(next.min(self.lines.len() - 1), usize::MAX);
+        if self.desk.removed.len() >= KEPT {
+            self.desk.removed.remove(0);
+        }
+        let left = self.said();
+        self.desk.removed.push(Removed { lines, at, left });
+        self.touch();
+    }
+
+    fn said(&self) -> Vec<(bool, String)> {
+        self.lines.iter().map(|l| (l.beside, l.words())).collect()
+    }
+
+    /// Ctrl+Z puts back what was last taken out. When something was written since, undoing that comes
+    /// first, and it is the text box that does it.
+    pub fn put_back(&mut self) -> bool {
+        if self.desk.removed.last().is_none_or(|r| r.left != self.said()) {
+            return false;
+        }
+        let Some(back) = self.desk.removed.pop() else { return false };
+        self.lines = back.lines;
+        self.follow_lines();
+        self.pick_line(back.at);
+        self.touch();
+        true
     }
 
     /// Another part beside the line being typed. After a word on the left it is set to the right, where a
@@ -788,16 +864,81 @@ impl App {
         self.desk.open = panel;
         self.desk.replaces = None;
         self.desk.refused = None;
-        if panel == Panel::Icons {
-            self.make_icon_thumbs();
+        self.desk.icon_search = TextEdit::new("");
+        self.desk.font_search = TextEdit::new("");
+        // These two are looked through by typing: their box has the keys.
+        let search = match panel {
+            Panel::Icons => Some(&mut self.desk.icon_search),
+            Panel::Fonts => Some(&mut self.desk.font_search),
+            _ => None,
+        };
+        if let Some(search) = search {
+            search.focused = true;
+            self.lines.iter_mut().for_each(|l| l.text.focused = false);
         }
+        self.panel_changed();
         self.touch();
+    }
+
+    /// The icons the panel shows, by name and label.
+    pub fn icons_listed(&self) -> Vec<(&'static str, &'static str)> {
+        pictures::listed(self.desk.kind, &self.desk.icon_search.display().0)
+    }
+
+    /// The typefaces whose names have what is typed in them.
+    pub fn fonts_listed(&self) -> Vec<&'static faces::Face> {
+        let asked = pictures::fold(self.desk.font_search.display().0.trim());
+        faces::all().iter().filter(|f| pictures::fold(f.family).contains(&asked)).collect()
+    }
+
+    /// A snapshot draws one frame: it needs every picture of the panel now.
+    pub fn panel_changed(&mut self) {
+        if rune::is_headless() {
+            while self.tick_panel().is_some() {}
+        }
+    }
+
+    /// Called every frame: draw a few more pictures of the panel that is open, so that it opens at once.
+    /// Returns when to go on, if any was drawn.
+    pub fn tick_panel(&mut self) -> Option<std::time::Duration> {
+        let drawn = match self.desk.open {
+            Panel::Icons => self.make_tiles(24),
+            Panel::Fonts => self.make_names(6),
+            _ => false,
+        };
+        drawn.then_some(std::time::Duration::from_millis(16))
+    }
+
+    fn make_tiles(&mut self, most: usize) -> bool {
+        let missing: Vec<&str> = self.icons_listed().into_iter().map(|(name, _)| name).filter(|n| !self.desk.tiles.contains_key(n)).take(most).collect();
+        let Some(cache) = self.images.as_ref() else { return false };
+        for name in &missing {
+            let image = render::svg::icon_smooth(name, 60).ok().map(|(w, h, px)| shown(cache.rgba(w, h, px)));
+            self.desk.tiles.insert(name, image);
+        }
+        !missing.is_empty()
+    }
+
+    fn make_names(&mut self, most: usize) -> bool {
+        // The one in use is on a light row.
+        let used = self.pen().font.family();
+        let wanted = self.fonts_listed().into_iter().map(|f| (f, f.family == used));
+        let missing: Vec<_> = wanted.filter(|(f, on)| !self.desk.names.contains_key(&(f.family, *on))).take(most).collect();
+        let Some(cache) = self.images.as_ref() else { return false };
+        for (face, on) in &missing {
+            let picture = faces::name_picture(face, (560, 68), 38.0, if *on { 20 } else { 240 });
+            let image = picture.map(|(w, h, px)| (shown(cache.rgba(w, h, px)), w as f32 / 2.0, h as f32 / 2.0));
+            self.desk.names.insert((face.family, *on), image);
+        }
+        !missing.is_empty()
     }
 
     pub fn close_panel(&mut self) {
         self.desk.open = Panel::None;
         self.desk.replaces = None;
         self.desk.refused = None;
+        self.desk.icon_search.focused = false;
+        self.desk.font_search.focused = false;
         self.focus_line();
         self.touch();
     }
@@ -840,17 +981,13 @@ impl App {
     /// Draw the shapes for their buttons, once, with the code that prints them.
     pub(super) fn make_shapes(&mut self) {
         let Some(cache) = self.images.as_ref().filter(|_| self.desk.shapes.is_empty()) else { return };
-        let pictures = Shape::ALL.map(|s| {
-            let w = if matches!(s, Shape::Heart | Shape::Star | Shape::Seal) { 80 } else { 120 };
-            let b = shape::draw(s, w, 80, false, 4).unwrap_or_else(|_| Bitmap::blank(80));
-            let (w, h, px) = render::icon_rgba(&b);
-            let image = cache.rgba(w, h, px);
-            if rune::is_headless() {
-                let _ = image.wait();
-            }
-            image
-        });
-        self.desk.shapes = pictures.into();
+        let pictures: Vec<Image> = Shape::all()
+            .map(|s| {
+                let (w, h, px) = s.picture(140, 72).unwrap_or((1, 1, vec![0; 4]));
+                shown(cache.rgba(w, h, px))
+            })
+            .collect();
+        self.desk.shapes = pictures;
     }
 
     pub fn make_samples(&mut self) {
@@ -992,6 +1129,14 @@ impl App {
     }
 }
 
+/// A snapshot draws one frame, so its pictures have to be ready.
+fn shown(image: Image) -> Image {
+    if rune::is_headless() {
+        let _ = image.wait();
+    }
+    image
+}
+
 /// White rows under a short ticket.
 fn at_least(b: Bitmap, rows: usize) -> Bitmap {
     let more = rows.saturating_sub(b.height);
@@ -1095,17 +1240,17 @@ mod tests {
     fn one_decoration_goes_round_the_picked_lines() {
         let mut s = desk("For\nMary\nfrom Ana");
         s.press_line(1, true, false);
-        s.decorate(Shape::Heart);
+        s.decorate(Shape::named("cookie"));
         let id = s.lines[0].deco.unwrap().id;
         assert_eq!(s.lines[1].deco.unwrap().id, id);
         assert!(s.lines[2].deco.is_none());
         // From one of its lines the whole shape changes.
         s.pick_line(1);
-        s.decorate(Shape::Star);
+        s.decorate(Shape::named("shield"));
         s.fill_deco(true);
         s.thicken_deco(true);
         let d = s.lines[0].deco.unwrap();
-        assert_eq!((d.id, d.shape, d.filled, d.thick), (id, Shape::Star, true, shape::USUAL_THICK + 1));
+        assert_eq!((d.id, d.shape, d.filled, d.thick), (id, Shape::named("shield"), true, shape::USUAL_THICK + 1));
         s.undecorate();
         assert!(s.lines.iter().all(|l| l.deco.is_none()));
     }
@@ -1221,6 +1366,47 @@ mod tests {
         s.press_line(1, true, false);
         s.remove_picked();
         assert_eq!(words(&s), ["b", "c"]);
+    }
+
+    #[test]
+    fn minus_takes_out_a_part_or_the_line_and_ctrl_z_brings_it_back() {
+        let mut s = desk("Coffee\nTea");
+        s.place_caret(0, 0);
+        s.divide_line();
+        s.lines[1].text.insert("1.20");
+        s.remove_part();
+        assert_eq!((words(&s), s.line_at), (vec!["Coffee".to_string(), "Tea".into()], 0), "only the part");
+        s.remove_part();
+        assert_eq!(words(&s), ["Tea"], "a line with one part goes whole");
+        assert!(s.can_remove());
+        s.remove_part();
+        assert_eq!(words(&s), [""]);
+        assert!(!s.can_remove());
+        assert!(s.put_back() && s.put_back());
+        // What was written since is undone first, by the text box.
+        s.lines[0].text.insert("x");
+        assert!(!s.put_back());
+        s.lines[0].text.undo();
+        assert!(s.put_back());
+        assert_eq!(words(&s), ["Coffee", "1.20", "Tea"]);
+        assert!(s.lines[1].beside && s.line_at == 1);
+        assert!(!s.put_back());
+        // The first part goes: the other one starts the row, and has the caret.
+        s.place_caret(0, 0);
+        s.remove_part();
+        assert_eq!((words(&s), s.line_at, s.lines[0].beside), (vec!["1.20".to_string(), "Tea".into()], 0, false));
+    }
+
+    #[test]
+    fn a_typeface_that_is_not_here_keeps_its_name_in_a_saved_label() {
+        let mut s = desk("Hello");
+        s.restyle(|p| p.font = render::FontChoice::saved("No, Such Letters"));
+        s.save_preset("mine");
+        s.use_template(Template::Blank);
+        s.apply_preset("mine");
+        assert_eq!(s.lines[0].pen.font.id().replace("  ", " "), "No Such Letters");
+        s.refresh();
+        assert!(s.composed.is_ok());
     }
 
     #[test]

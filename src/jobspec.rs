@@ -115,7 +115,19 @@ pub const THEMES: &[(&str, &str, &str)] = &[
 pub const FONTS: [&str; 15] = [
     "sans", "bold", "mono", "serif", "script", "old-english", "stencil", "impact", "playbill", "typewriter", "chancery", "papyrus", "ocr", "marker", "symbols",
 ];
+/// The shapes that go round a paragraph (the same list as `render::shape`; a test keeps them in step).
+pub const SHAPES: [&str; 44] = [
+    "cookie", "puffy-flower", "burst", "sun", "postage-stamp", "ticket",
+    "tag", "chevron", "shield", "clover", "quatrefoil", "scroll-label",
+    "leafy-oval", "baroque-rosette", "baroque-medallion", "arabesque", "classic-frieze-frame", "art-nouveau",
+    "floral-medallion", "braided-oval", "rope-oval", "lace-star", "lace-square", "fan-corners",
+    "diamonds", "dotted-oval", "circle-and-band", "seal", "folded-ribbon", "loose-ribbon",
+    "leaf-frame", "barcelona", "lilies-1901", "german-art-nouveau", "cleland-cartouche", "cleland-scrolls",
+    "leaves-and-beads", "leaf-tile", "shield-1912", "viennese-1909", "roycroft-round", "roycroft-tall",
+    "roycroft-roses", "columns-black",
+];
 /// The pictograms a paragraph may hold, written `:name:` (the same list as `render::svg::ICONS`).
+/// The emoji and the spices are drawings of `render::pictures`: too many to list here.
 pub const PICTOGRAMS: [&str; 42] = [
     "airplane-fill", "arrow-right-circle", "balloon-fill", "book-half", "bug-fill", "cake2",
     "camera-fill", "check-circle", "clock", "controller", "cookie", "cup-hot-fill",

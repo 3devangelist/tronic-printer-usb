@@ -21,6 +21,8 @@ if ($Step -in 'All', 'Folder') {
     }
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $folder 'LICENSE.txt')
     Copy-Item (Join-Path $root 'assets\icons\LICENSE') (Join-Path $folder 'LICENSE-icons.txt')
+    $pictures = New-Item -ItemType Directory -Force (Join-Path $folder 'licences')
+    Copy-Item (Join-Path $root 'assets\pictures\*') $pictures -Include '*.md', '*.txt'
 }
 
 if ($Step -in 'All', 'Portable') {

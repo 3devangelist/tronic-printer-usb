@@ -3674,6 +3674,7 @@ dependencies = [
  "rune-kit",
  "serde_json",
  "tokio",
+ "ttf-parser",
  "ureq",
  "wgpu",
  "windows",

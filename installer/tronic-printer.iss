@@ -47,6 +47,8 @@ Source: "..\target\release\tronic-print.exe"; DestDir: "{app}"; Flags: ignorever
 Source: "..\target\release\tronic-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\assets\icons\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-icons.txt"; Flags: ignoreversion
+Source: "..\assets\pictures\*.md"; DestDir: "{app}\licences"; Flags: ignoreversion
+Source: "..\assets\pictures\*.txt"; DestDir: "{app}\licences"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\tronic-printer.exe"

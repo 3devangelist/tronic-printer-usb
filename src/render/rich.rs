@@ -95,7 +95,7 @@ impl Paragraph {
         let mut p = Paragraph { bold: spec.bold, invert: spec.invert, ..Paragraph::new(crate::ansi::clean(&spec.text)) };
         if !spec.font.trim().is_empty() {
             p.font = FontChoice::by_id(&spec.font.trim().to_ascii_lowercase())
-                .ok_or_else(|| format!("unknown font '{}' (use {})", spec.font.trim(), FontChoice::ALL.map(FontChoice::id).join(", ")))?;
+                .ok_or_else(|| format!("unknown font '{}' (use the name of a typeface of this computer, or {})", spec.font.trim(), FontChoice::ALL.map(FontChoice::id).join(", ")))?;
         }
         if !spec.size.trim().is_empty() {
             p.px = size_by_name(&spec.size)
@@ -121,7 +121,7 @@ impl Paragraph {
                 "" => None,
                 "same" => Some(list.iter().rev().find_map(|p| p.deco).ok_or_else(|| at("there is no decoration before it to go on with".into()))?),
                 name => {
-                    let shape = Shape::by_id(name).ok_or_else(|| at(format!("unknown decoration '{name}' (use {}, or same)", Shape::ALL.map(Shape::id).join(", "))))?;
+                    let shape = Shape::by_id(name).ok_or_else(|| at(format!("unknown decoration '{name}' (use {}, or same)", Shape::all().map(Shape::id).collect::<Vec<_>>().join(", "))))?;
                     Some(Deco { id: i as u32 + 1, shape, filled: spec.filled, thick: shape::USUAL_THICK })
                 }
             };
@@ -133,12 +133,12 @@ impl Paragraph {
     /// The size, weight and strikes of the letters.
     fn face(&self) -> (f32, FontChoice, usize) {
         let asked = if self.px.is_finite() { self.px.clamp(points_to_dots(MIN_POINTS), points_to_dots(MAX_POINTS)) } else { TextOpts::default().px };
-        // Sans has a real bold face. The others are struck again a little to the right, except
+        // Some have a real bold face. The others are struck again a little to the right, except
         // Bold itself, which is as heavy as it gets.
-        match (self.bold, self.font) {
-            (true, FontChoice::Sans) => (asked, FontChoice::Bold, 0),
-            (true, f) if f != FontChoice::Bold => (asked, f, ((asked / 28.0).round() as usize).clamp(1, 6)),
-            (_, f) => (asked, f, 0),
+        match (self.bold, self.font.heavier()) {
+            (true, Some(heavy)) => (asked, heavy, 0),
+            (true, None) if self.font != FontChoice::Bold => (asked, self.font, ((asked / 28.0).round() as usize).clamp(1, 6)),
+            _ => (asked, self.font, 0),
         }
     }
 
@@ -304,21 +304,6 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         })
         .collect();
 
-    // The columns left to the text: inside a decoration, its part of the room the shape leaves.
-    let text_cells: Vec<(usize, usize)> = (0..list.len())
-        .map(|i| {
-            let Some(g) = inside[i].map(|g| &groups[g]) else { return cells[i] };
-            let (a, b) = g.deco.shape.room(g.x.0, g.x.1, g.deco.thick);
-            let along = |x: usize| a + (x - g.x.0) * (b - a) / (g.x.1 - g.x.0).max(1);
-            (along(cells[i].0), along(cells[i].1))
-        })
-        .collect();
-    let mut inks = Vec::with_capacity(list.len());
-    for (p, (x0, x1)) in list.iter().zip(&text_cells) {
-        // Too thin for a single letter: the layout would run off its part.
-        inks.push(p.ink((x1 - x0).max(24), tall)?);
-    }
-
     // Room above and below each row. A run of one colour has it only at its ends.
     let tone = |r: usize| {
         let row = rows.get(r)?.clone();
@@ -330,16 +315,71 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         let (mine, theirs) = (tone(r), other.and_then(tone));
         if mine.is_none() || mine != theirs { BAND_PAD } else { 0 }
     };
-    let content: Vec<usize> = rows.iter().map(|r| r.clone().map(|i| inks[i].0.height).max().unwrap_or(0)).collect();
-    let mut above: Vec<usize> = (0..rows.len()).map(|r| edge(r, r.checked_sub(1))).collect();
-    let mut below: Vec<usize> = (0..rows.len()).map(|r| edge(r, Some(r + 1))).collect();
+    let bare: Vec<(usize, usize)> = (0..rows.len()).map(|r| (edge(r, r.checked_sub(1)), edge(r, Some(r + 1)))).collect();
+
+    // The ends of a shape take more of the line the taller it is, and it is as tall as the text that is
+    // left room for. A frame has the room it has: its letters get smaller until they fit. So the text is
+    // set again until both agree.
+    let mut tries: Vec<(usize, f32)> = vec![(0, 1.0); groups.len()];
+    let (mut text_cells, mut inks, mut content, mut held);
+    let mut round = 0;
+    loop {
+        // The columns left to the text: inside a decoration, its part of the room the shape leaves.
+        text_cells = (0..list.len())
+            .map(|i| {
+                let Some(n) = inside[i] else { return cells[i] };
+                let g = &groups[n];
+                let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+                let along = |x: usize| a + (x - g.x.0) * (b - a) / (g.x.1 - g.x.0).max(1);
+                (along(cells[i].0), along(cells[i].1))
+            })
+            .collect::<Vec<(usize, usize)>>();
+        inks = Vec::with_capacity(list.len());
+        for (i, (x0, x1)) in text_cells.iter().enumerate() {
+            // Too thin for a single letter: the layout would run off its part.
+            let wide = (x1 - x0).max(24);
+            let scale = inside[i].map_or(1.0, |n| tries[n].1);
+            inks.push(if scale < 1.0 { Paragraph { px: list[i].px * scale, ..list[i].clone() }.ink(wide, tall)? } else { list[i].ink(wide, tall)? });
+        }
+        content = rows.iter().map(|r| r.clone().map(|i| inks[i].0.height).max().unwrap_or(0)).collect::<Vec<usize>>();
+        held = groups
+            .iter()
+            .map(|g| {
+                let (first, last) = (g.rows.start, g.rows.end - 1);
+                g.rows.clone().map(|r| content[r] + (if r > first { bare[r].0 } else { 0 }) + (if r < last { bare[r].1 } else { 0 })).sum::<usize>()
+            })
+            .collect::<Vec<_>>();
+        let mut again = false;
+        for (n, g) in groups.iter().enumerate() {
+            let (shape, room) = (g.deco.shape, (g.x.1 - g.x.0).max(8));
+            match shape.rows_free(room, tall, g.deco.thick) {
+                Some(free) => {
+                    if held[n] > free && tries[n].1 > 0.2 {
+                        tries[n].1 *= (free as f32 / held[n] as f32).sqrt().clamp(0.7, 0.96);
+                        again = true;
+                    }
+                }
+                None => {
+                    let h = shape.fit(8, held[n], room, tall, g.deco.thick).h;
+                    if h > tries[n].0 + 1 && round < 8 {
+                        tries[n].0 = h;
+                        again = true;
+                    }
+                }
+            }
+        }
+        round += 1;
+        if !again || round > 40 {
+            break;
+        }
+    }
+    let mut above: Vec<usize> = bare.iter().map(|b| b.0).collect();
+    let mut below: Vec<usize> = bare.iter().map(|b| b.1).collect();
 
     // Each decoration takes the size of its text, and pushes the rows round it apart.
     let mut fits: Vec<(Fit, usize)> = Vec::with_capacity(groups.len());
-    let bare: Vec<(usize, usize)> = above.iter().copied().zip(below.iter().copied()).collect();
     for (n, g) in groups.iter().enumerate() {
         let (first, last) = (g.rows.start, g.rows.end - 1);
-        let held: usize = g.rows.clone().map(|r| content[r] + (if r > first { bare[r].0 } else { 0 }) + (if r < last { bare[r].1 } else { 0 })).sum();
         let mut span: Option<(usize, usize)> = None;
         for i in (0..list.len()).filter(|i| inside[*i] == Some(n)) {
             if let Some((x0, _, x1, _)) = draw::ink_box(&inks[i].0) {
@@ -347,11 +387,14 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                 span = Some(span.map_or((a, b), |(s, e)| (s.min(a), e.max(b))));
             }
         }
-        let (a, b) = span.unwrap_or((g.x.0, g.x.0 + 24));
+        let (a, b) = span.unwrap_or_else(|| {
+            let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+            ((a + b) / 2 - ((b - a) / 2).min(12), (a + b) / 2 + 12)
+        });
         let room = g.x.1 - g.x.0;
-        let fit = g.deco.shape.fit(b - a, held, room.max(8), g.deco.thick);
+        let fit = g.deco.shape.fit(b - a, held[n], room.max(8), tall, g.deco.thick);
         // Round its text, without leaving its own part of the ticket.
-        let (left, right) = g.deco.shape.room(0, fit.w, g.deco.thick);
+        let (left, right) = g.deco.shape.room(0, fit.w, fit.h, tall, g.deco.thick);
         let x = ((a + b) / 2).saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
         above[first] = above[first].max(fit.above + DECO_GAP);
         below[last] = below[last].max(fit.below + DECO_GAP);
@@ -385,7 +428,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     }
     for (i, (ink, boxes, _)) in inks.iter().enumerate() {
         let r = row_at(i);
-        let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.filled);
+        let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.dark());
         let (dx, dy) = (text_cells[i].0, tops[r] + above[r] + (content[r] - ink.height) / 2);
         for y in 0..ink.height {
             for x in (0..ink.width).filter(|x| ink.get(*x, y)) {
@@ -457,7 +500,7 @@ fn natural_length(list: &[Paragraph]) -> Result<usize, String> {
         for (p, (x0, x1)) in row.iter().zip(columns(row, 10_000)) {
             let mut need = p.natural_width(WIDTH_DOTS - 2 * BAND_PAD)?;
             if let Some(d) = p.deco {
-                need = d.shape.width_for(need, d.thick);
+                need = d.shape.width_for(need, WIDTH_DOTS - 2 * BAND_PAD, d.thick);
             }
             // Rounding a share must not cost a word its line.
             long = long.max((need * all).div_ceil((x1 - x0).max(1)) + 2);
@@ -634,7 +677,7 @@ mod tests {
     }
 
     fn heart(id: u32, filled: bool) -> Option<Deco> {
-        Some(Deco { id, shape: shape::Shape::Heart, filled, thick: 4 })
+        Some(Deco { id, shape: shape::Shape::named("heart"), filled, thick: 4 })
     }
 
     #[test]

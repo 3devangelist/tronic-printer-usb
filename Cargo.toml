@@ -22,6 +22,8 @@ ureq = "2"
 # Label and ticket designs drawn as SVG (pure Rust: usvg + tiny-skia). The text feature is what
 # resolves <text> against the system fonts; without it an SVG template prints its shapes only.
 resvg = "0.45"
+# The outlines of the installed typefaces, to write each name in its own letters. `resvg` already brings it.
+ttf-parser = "0.25"
 
 # wgpu backends follow the ones Rune itself enables on each platform.
 [target.'cfg(windows)'.dependencies]

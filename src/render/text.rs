@@ -1,5 +1,6 @@
 //! Text to bitmap, with the fonts the system ships.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fontdue::layout::{CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle, WrapStyle};
 use fontdue::{Font, FontSettings};
 
+use super::faces;
 use super::inline::Drawn;
 use super::svg;
 use crate::protocol::{Bitmap, WIDTH_DOTS};
@@ -30,10 +32,14 @@ pub enum FontChoice {
     Marker,
     /// Windows' symbol font: ✂ ✈ ★ ♈ …
     Symbols,
+    /// A family of this computer, by its name. One it does not have prints in the closest letters.
+    Installed(&'static str),
+    /// The bold file of such a family. It is what "Bold" prints with, never what a label asks for.
+    InstalledBold(&'static str),
 }
 
 impl FontChoice {
-    /// Every face the chooser offers, in display order. The first entry is the default of
+    /// Every kind of face the tickets ask for, whatever the computer, in display order. The first entry is the default of
     /// `TextOpts`; keep it there so a fresh install still prints the same ticket.
     pub const ALL: [FontChoice; 15] = [
         FontChoice::Sans,
@@ -72,6 +78,7 @@ impl FontChoice {
             FontChoice::Ocr => "ocr",
             FontChoice::Marker => "marker",
             FontChoice::Symbols => "symbols",
+            FontChoice::Installed(name) | FontChoice::InstalledBold(name) => name,
         }
     }
 
@@ -93,8 +100,39 @@ impl FontChoice {
             "ocr" => FontChoice::Ocr,
             "marker" => FontChoice::Marker,
             "symbols" => FontChoice::Symbols,
-            _ => return None,
+            name => FontChoice::Installed(faces::by_name(name)?.family),
         })
+    }
+
+    /// The typeface of a saved label. One that this computer does not have keeps its name, for the
+    /// computer that has it.
+    pub fn saved(id: &str) -> Self {
+        let name = id.trim();
+        FontChoice::by_id(name).unwrap_or(if name.is_empty() { FontChoice::Sans } else { FontChoice::Installed(faces::intern(name)) })
+    }
+
+    /// The bold file of this face, when it has one.
+    pub(super) fn heavier(self) -> Option<Self> {
+        match self {
+            FontChoice::Sans => Some(FontChoice::Bold),
+            FontChoice::Installed(name) => faces::by_name(name).filter(|f| f.has_bold()).map(|_| FontChoice::InstalledBold(name)),
+            _ => None,
+        }
+    }
+
+    /// The family of this computer it prints with, as the list of typefaces calls it.
+    pub fn family(self) -> &'static str {
+        static KNOWN: OnceLock<Mutex<HashMap<FontChoice, &'static str>>> = OnceLock::new();
+        if let FontChoice::Installed(name) | FontChoice::InstalledBold(name) = self {
+            return name;
+        }
+        let known = KNOWN.get_or_init(Default::default);
+        if let Some(name) = known.lock().unwrap().get(&self) {
+            return *name;
+        }
+        let name = load(self).ok().and_then(|f| faces::family_of_file(&f.face)).unwrap_or(self.display_name());
+        known.lock().unwrap().insert(self, name);
+        name
     }
 
     /// The name on a chip: plain words, not enum spellings. `label()` is deliberately left alone —
@@ -116,6 +154,7 @@ impl FontChoice {
             FontChoice::Ocr => "OCR",
             FontChoice::Marker => "Marker",
             FontChoice::Symbols => "Symbols",
+            FontChoice::Installed(name) | FontChoice::InstalledBold(name) => name,
         }
     }
 
@@ -136,6 +175,7 @@ impl FontChoice {
             FontChoice::Ocr => "OCR",
             FontChoice::Marker => "Marker",
             FontChoice::Symbols => "Symbols",
+            FontChoice::Installed(name) | FontChoice::InstalledBold(name) => name,
         }
     }
 
@@ -156,6 +196,7 @@ impl FontChoice {
             FontChoice::Ocr => &["OCRAEXT.TTF", "consola.ttf", "cour.ttf"],
             FontChoice::Marker => &["MAGNETOB.TTF", "segoepr.ttf", "comic.ttf", "arialbd.ttf"],
             FontChoice::Symbols => &["seguisym.ttf", "segoeui.ttf", "arial.ttf"],
+            FontChoice::Installed(_) | FontChoice::InstalledBold(_) => &[],
         }
     }
 
@@ -180,6 +221,7 @@ impl FontChoice {
             FontChoice::Ocr => &["courier new.ttf", "dejavusansmono.ttf"],
             FontChoice::Marker => &["comic sans ms.ttf", "arial bold.ttf", "dejavusans-bold.ttf"],
             FontChoice::Symbols => &["arial unicode.ttf", "dejavusans.ttf"],
+            FontChoice::Installed(_) | FontChoice::InstalledBold(_) => &[],
         }
     }
 }
@@ -311,6 +353,16 @@ fn load(choice: FontChoice) -> Result<Arc<LoadedFont>, String> {
     if let Some(f) = cache.lock().unwrap().get(&choice) {
         return Ok(f.clone());
     }
+    if let FontChoice::Installed(name) | FontChoice::InstalledBold(name) = choice {
+        let own = faces::by_name(name).and_then(|f| f.file(matches!(choice, FontChoice::InstalledBold(_))));
+        let own = own.and_then(|(bytes, index)| Font::from_bytes(bytes, FontSettings { collection_index: index, ..FontSettings::default() }).ok());
+        let loaded = match own {
+            Some(font) => Arc::new(LoadedFont { font: Arc::new(font), face: name.to_string() }),
+            None => load(faces::closest(name))?,
+        };
+        cache.lock().unwrap().insert(choice, loaded.clone());
+        return Ok(loaded);
+    }
     let index = font_index();
     for name in choice.files().iter().chain(choice.others()).chain(LAST_RESORT.iter()) {
         let Some(path) = index.get(&name.to_ascii_lowercase()) else { continue };
@@ -349,7 +401,7 @@ impl FontChoice {
     /// machine that lacks the advertised face.
     pub fn resolved_face(self) -> String {
         match load(self) {
-            Ok(loaded) => face_caption(&loaded.face, self.is_original_face(&loaded.face)),
+            Ok(loaded) => face_caption(&loaded.face, loaded.face == self.id() || self.is_original_face(&loaded.face)),
             Err(_) => "unavailable".into(),
         }
     }
@@ -428,6 +480,21 @@ pub fn record_drawn(on: bool) {
 /// The strings drawn since the last call.
 pub fn take_drawn() -> Vec<String> {
     DRAWN.with(|d| d.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// A typeface of symbols may keep its signs apart from the letters that type them, 0xF000 further on.
+fn in_symbols(font: &Font, c: char) -> char {
+    let there = |c: char| font.lookup_glyph_index(c) != 0;
+    if !(' '..='\u{ff}').contains(&c) || there(c) {
+        return c;
+    }
+    char::from_u32(0xF000 + c as u32).filter(|s| there(*s)).unwrap_or(c)
+}
+
+/// The text as this typeface can draw it.
+fn typed<'a>(font: &Font, text: &'a str) -> Cow<'a, str> {
+    // One look at a letter is enough for almost every typeface.
+    if font.lookup_glyph_index('a') != 0 { Cow::Borrowed(text) } else { Cow::Owned(text.chars().map(|c| in_symbols(font, c)).collect()) }
 }
 
 /// A letter or a pictogram in its place, inside the margins of its text.
@@ -599,6 +666,8 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: 
 /// letter takes a whole number of dots).
 pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32, objects: &[Drawn]) -> Result<f32, String> {
     let font = font(choice)?;
+    let text = typed(&font, text);
+    let text = &*text;
     let width = |word: &str| word.chars().map(|c| advance(&font, c, px, objects)).sum::<f32>();
     Ok(text.split_whitespace().map(width).fold(0.0, f32::max))
 }
@@ -606,6 +675,8 @@ pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32, objects: &[Dr
 /// How wide the longest line of `text` is when nothing makes it wrap, in dots.
 pub(super) fn widest_line(text: &str, choice: FontChoice, px: f32, objects: &[Drawn]) -> Result<f32, String> {
     let font = font(choice)?;
+    let text = typed(&font, text);
+    let text = &*text;
     let width = |line: &str| line.trim_end().chars().map(|c| advance(&font, c, px, objects)).sum::<f32>();
     Ok(text.lines().map(width).fold(0.0, f32::max))
 }
@@ -628,6 +699,8 @@ pub(super) fn flow(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) 
         }
     });
     let font = font(opts.font)?;
+    let text = typed(&font, text);
+    let text = &*text;
     let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
     let (tall, marks, mut boxes) = if text.chars().any(|c| svg::icon_of_char(c).is_some() || object_of(c, objects).is_some()) {
         let laid = lay_with_icons(&font, text, &opts, room, objects)?;
@@ -671,6 +744,8 @@ pub(super) fn flow(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) 
 /// of the text, and after the last one.
 pub(super) fn stops(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) -> Result<Vec<Stop>, String> {
     let font = font(opts.font)?;
+    let text = typed(&font, text);
+    let text = &*text;
     let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
     let laid = lay_with_icons(&font, text, &opts, room, objects)?;
     let mut set = laid.stops.into_iter().map(|s| Stop { x: s.x + opts.margin_x, y: s.y + opts.margin_y, ..s });

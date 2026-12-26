@@ -546,7 +546,7 @@ fn preset_font(label: &str) -> FontChoice {
         "OCR" => FontChoice::Ocr,
         "Marker" => FontChoice::Marker,
         "Symbols" => FontChoice::Symbols,
-        _ => FontChoice::Sans,
+        name => FontChoice::by_id(name).unwrap_or(FontChoice::Sans),
     }
 }
 
@@ -739,10 +739,10 @@ impl App {
         self.touch();
     }
 
-    /// Pin a new pictogram onto the pocket ticket. A name outside [`render::svg::ICONS`] is ignored
+    /// Pin a new pictogram onto the pocket ticket. A name that is no pictogram is ignored
     /// outright. There is no cap: every pick adds another placement, even over existing ink.
     pub fn add_icon(&mut self, name: &str) {
-        if !render::svg::ICONS.iter().any(|(n, _)| *n == name) {
+        if render::svg::icon_named(name).is_none() {
             return;
         }
         self.placements.push(IconPlacement { name: name.to_string(), x: ICON_DEFAULT_X, y: ICON_DEFAULT_Y });
@@ -1926,8 +1926,7 @@ impl App {
         }
         let Some(cache) = &self.images else { return };
         for &(name, _) in render::svg::ICONS {
-            let Ok(bitmap) = render::svg::icon_bitmap(name, 48) else { continue };
-            let (w, h, rgba) = render::icon_rgba(&bitmap);
+            let Ok((w, h, rgba)) = render::svg::icon_smooth(name, 60) else { continue };
             let image = cache.rgba(w, h, rgba);
             if rune::is_headless() {
                 let _ = image.wait();

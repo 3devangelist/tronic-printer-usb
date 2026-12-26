@@ -40,5 +40,7 @@ install -m644 packaging/linux/70-tronic-printer.rules packaging/linux/README.txt
 install -m644 assets/icon-256.png "$folder/tronic-printer.png"
 install -m644 LICENSE "$folder/LICENSE.txt"
 install -m644 assets/icons/LICENSE "$folder/LICENSE-icons.txt"
+install -d "$folder/licences"
+install -m644 assets/pictures/*.md assets/pictures/*.txt "$folder/licences/"
 tar -C "$out" -czf "$out/TronicPrinterUSB-$version-linux-x86_64.tar.gz" TronicPrinterUSB
 ls -l "$out"

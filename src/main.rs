@@ -91,7 +91,7 @@ fn setup(s: &mut App, waker: Waker) {
     // instrumentation costs.
     let mut t = Instant::now();
     let images = ImageCache::new(waker.clone());
-    s.logo = Some(images.load(&include_bytes!("../assets/logo-96.png")[..]));
+    s.logo = Some(images.svg(&include_bytes!("../assets/icon.svg")[..], 36.0, 3.0));
     // The printer body is drawn as an SVG, rasterized sharp for high-DPI screens.
     s.printer_art = Some(images.svg(&include_bytes!("../assets/printer.svg")[..], 600.0, 3.0));
     s.cable_art = Some(images.svg(&include_bytes!("../assets/cable.svg")[..], 108.0, 3.0));
@@ -246,6 +246,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
         schedule(s, clock, tx, again);
     }
+    if let Some(again) = s.tick_panel() {
+        changed = true;
+        schedule(s, clock, tx, again);
+    }
     changed |= s.printing.is_busy() != was_busy || s.link != was_link;
     // Flames fading, an error shaking: the view moves with the clock for now.
     if let Some(every) = s.tick_interval() {
@@ -368,11 +372,40 @@ fn scene_divided(s: &mut App) {
     s.place_caret(4, 99);
 }
 
-/// A heart round two lines, both picked.
+/// A frame round two lines, both picked.
 fn scene_decoration(s: &mut App) {
     sample(s, Template::Gift);
     s.pick_line(0);
     s.press_line(1, true, false);
+}
+
+/// The emoji and spices, looked through by a word.
+fn scene_icons(s: &mut App) {
+    sample(s, Template::Spice);
+    s.toggle_panel(Panel::Icons);
+    s.desk.kind = render::pictures::Kind::Spices;
+    s.panel_changed();
+}
+
+fn scene_emoji(s: &mut App) {
+    sample(s, Template::Receipt);
+    s.toggle_panel(Panel::Icons);
+    s.desk.icon_search.replace_text("gato");
+    s.panel_changed();
+}
+
+/// The typefaces of this computer.
+fn scene_fonts(s: &mut App) {
+    sample(s, Template::Receipt);
+    s.toggle_panel(Panel::Fonts);
+}
+
+fn scene_shapes(s: &mut App) {
+    sample(s, Template::Blank);
+    s.lines[0].write("Maria :red-heart:");
+    s.decorate(render::shape::Shape::named("cookie"));
+    s.refresh();
+    s.toggle_panel(Panel::Shapes);
 }
 
 /// A jar label along the paper.
@@ -658,7 +691,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("divided", scene_divided), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("divided", scene_divided), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("icons", scene_icons), ("emoji", scene_emoji), ("fonts", scene_fonts), ("shapes", scene_shapes), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((800.0, 560.0)),
         setup: Some(setup),
         poll: Some(poll),

@@ -149,7 +149,13 @@ If Bluetooth works for you, use the [original](https://github.com/atostivint/tro
 - [dimer47/PocketPrinter5890](https://github.com/dimer47/PocketPrinter5890) (MIT): the notes on the
   printer's protocol.
 - [Rune](https://github.com/anomalyco/rune): the interface framework.
-- [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): the pictograms.
+- [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): the basic pictograms.
+- [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji) (SIL OFL 1.1): the emoji, with
+  names and search words from [emojibase](https://github.com/milesj/emojibase) (MIT).
+- Spices: Icons by [Food Icon Pack](https://foodiconpack.com) (CC BY 4.0), and the coffee beans from
+  [Boxicons](https://github.com/box-icons/boxicons-core) (MIT).
+- Shapes: Material Design, Beer CSS, Phosphor, Material Design Icons, and public domain works from
+  Openclipart and Wikimedia Commons. The full list is in [CREDITS.md](assets/pictures/CREDITS.md).
 
 MIT licence, the same as the original: see [LICENSE](LICENSE).
 
@@ -300,6 +306,12 @@ Se o Bluetooth funciona contigo, usa o [original](https://github.com/atostivint/
 - [dimer47/PocketPrinter5890](https://github.com/dimer47/PocketPrinter5890) (MIT): as notas sobre o
   protocolo da impressora.
 - [Rune](https://github.com/anomalyco/rune): a base da interface.
-- [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): os pictogramas.
+- [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): os pictogramas básicos.
+- [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji) (SIL OFL 1.1): os emojis, com
+  nomes e palavras de procura do [emojibase](https://github.com/milesj/emojibase) (MIT).
+- Especiarias: Icons by [Food Icon Pack](https://foodiconpack.com) (CC BY 4.0), e os grãos de café do
+  [Boxicons](https://github.com/box-icons/boxicons-core) (MIT).
+- Formas: Material Design, Beer CSS, Phosphor, Material Design Icons, e obras em domínio público do
+  Openclipart e do Wikimedia Commons. A lista completa está em [CREDITS.md](assets/pictures/CREDITS.md).
 
 Licença MIT, a mesma do original: ver [LICENSE](LICENSE).

@@ -52,6 +52,7 @@ impl Pen {
 }
 
 /// One line of the plain sheet.
+#[derive(Clone)]
 pub struct Line {
     pub text: TextEdit,
     pub pen: Pen,
@@ -439,7 +440,7 @@ impl App {
             return;
         }
         self.sync_lines();
-        if svg::icon_source(name).is_none() {
+        if svg::icon_named(name).is_none() {
             return;
         }
         let at = self.line_at.min(self.lines.len() - 1);
@@ -532,7 +533,8 @@ impl App {
             .iter()
             .map(|l| PresetLine {
                 text: l.words(),
-                font: l.pen.font.id().into(),
+                // A comma would end the name in the file.
+                font: l.pen.font.id().replace(',', " "),
                 px: l.pen.px.to_bits(),
                 bold: l.pen.bold,
                 align: l.pen.align.id().into(),
@@ -552,7 +554,7 @@ impl App {
             .take(rich::MAX_PARAGRAPHS)
             .map(|p| {
                 let pen = Pen {
-                    font: FontChoice::by_id(&p.font).unwrap_or(FontChoice::Sans),
+                    font: FontChoice::saved(&p.font),
                     px: Some(f32::from_bits(p.px)).filter(|px| px.is_finite()).unwrap_or(self.text_opts.px),
                     bold: p.bold,
                     align: Align::by_id(&p.align).unwrap_or(Align::Left),

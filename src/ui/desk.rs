@@ -14,7 +14,8 @@ use crate::app::{App, LINE_DOTS, Link, Mode};
 use crate::jobs::clamp_copies;
 use crate::render::attach::{QrSize, WifiSecurity};
 use crate::render::shape::Shape;
-use crate::render::{self, Align, CodeKind, Family, Theme};
+use crate::render::pictures::Kind;
+use crate::render::{self, Align, CodeKind, Family, FontChoice, Theme};
 use crate::style::{self, coral, dim, ink, on_accent, panel, paper, paper_ink};
 use crate::version;
 use crate::voice;
@@ -32,8 +33,8 @@ const GAP: f32 = 10.0;
 const FRONT: f32 = MACHINE_H - SLIT_FRONT;
 /// The smallest the printer and its paper are drawn; past that the paper scrolls.
 const LEAST: f32 = 0.56;
-/// Room kept beside the paper for the "+".
-const BESIDE: f32 = 52.0;
+/// Room kept beside the paper for the "+" and the "−".
+const BESIDE: f32 = 88.0;
 const PLUS: f32 = 30.0;
 
 const HEAD: TextStyle = TextStyle::new(11.0, 600.0);
@@ -51,6 +52,7 @@ static TURN: Icon = Icon { name: "desk-turn", view: 16.0, body: r#"<path d="M3.4
 static LEFT: Icon = Icon { name: "desk-left", view: 16.0, body: r#"<path d="M3 4H13M3 8H9M3 12H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
 static CENTER: Icon = Icon { name: "desk-center", view: 16.0, body: r#"<path d="M3 4H13M5 8H11M4 12H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
 static RIGHT: Icon = Icon { name: "desk-right", view: 16.0, body: r#"<path d="M3 4H13M7 8H13M5 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
+static MINUS_SIGN: Icon = Icon { name: "desk-minus", view: 16.0, body: r#"<path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"# };
 static PLUS_SIGN: Icon = Icon { name: "desk-plus", view: 16.0, body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"# };
 
 /// How the paper stands on the screen, with the printer it comes out of.
@@ -221,9 +223,13 @@ fn ink_choice(s: &App, names: &[&'static str; 2]) -> El {
 }
 
 fn font_control(s: &App) -> El {
-    control("font", "Font", false, |s, _| s.toggle_panel(Panel::Fonts))
+    let family = s.pen().font.family();
+    control("font", "Font", false, move |s, tx| {
+        s.toggle_panel(Panel::Fonts);
+        tx.scroll_into_view(format!("font-{family}"));
+    })
         .px(12.0)
-        .child(words(s.pen().font.display_name(), false).truncate().grow(1.0).min_w(0.0))
+        .child(words(family, false).truncate().grow(1.0).min_w(0.0))
         .child(icon(&glyphs::CHEVRON_DOWN, 16.0).color(ink()).a11y_hidden())
 }
 
@@ -284,7 +290,7 @@ fn line_group(s: &App) -> El {
 fn shapes_grid(s: &App) -> El {
     let on = s.deco().map(|d| d.shape);
     let mut grid = row().key("shapes").w_full().flex_wrap().gap(8.0);
-    for (i, shape) in Shape::ALL.into_iter().enumerate() {
+    for (i, shape) in Shape::all().enumerate() {
         let mut face = el().size(66.0, 34.0).a11y_hidden();
         if let Some(image) = s.desk.shapes.get(i) {
             face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
@@ -310,7 +316,8 @@ fn deco_group(s: &App) -> El {
 }
 
 fn deco_style(s: &App) -> Option<El> {
-    let d = s.deco()?;
+    // A finished frame has neither an inside to fill nor a line to thicken.
+    let d = s.deco().filter(|d| !d.shape.is_frame())?;
     let thick = stepper("thick", d.thick.to_string(), ("Thinner line", |s| s.thicken_deco(false)), ("Thicker line", |s| s.thicken_deco(true)), 32.0);
     let c = col().w_full().gap(GAP).child(worded("filled", &["Outline", "Filled black"], usize::from(d.filled), |s, i| s.fill_deco(i == 1)));
     Some(c.child(row().w_full().center_y().child(words("Line thickness", false).grow(1.0)).child(thick)))
@@ -343,22 +350,99 @@ fn length_control(s: &App) -> El {
 
 // ---- panels ------------------------------------------------------------------------------------------------
 
+/// The box a panel is looked through with.
+fn search_box(key: &str, label: &str, hint: &str, edit: &rune::TextEdit, of: fn(&mut App) -> &mut rune::TextEdit) -> El {
+    TextInput::new(edit)
+        .label(label.to_string())
+        .placeholder(hint.to_string())
+        .width(None)
+        .on_key(print_key)
+        .on_edit(of)
+        .on_change(|s: &mut App, _: &mut Tx| s.panel_changed())
+        .build(kit())
+        .key(key.to_string())
+}
+
+/// What stays at the top of the icons while they scroll: the search and the pages.
+fn icons_head(s: &App) -> El {
+    let searching = !s.desk.icon_search.display().0.trim().is_empty();
+    let mut pages = row().w_full().gap(6.0).flex_wrap();
+    for kind in Kind::ALL {
+        let on = !searching && kind == s.desk.kind;
+        let page = control(&format!("icons-{}", kind.label()), kind.label(), on, move |s, _| {
+            s.desk.kind = kind;
+            s.desk.icon_search.replace_text("");
+            s.panel_changed();
+        });
+        pages = pages.child(page.h(28.0).px(9.0).radius(8.0).child(text(kind.label().to_string()).font(type_::LABEL).color(inked(on))));
+    }
+    col().w_full().gap(GAP).child(search_box("icon-search", "Search the icons", "Search, in English or Portuguese", &s.desk.icon_search, |s| &mut s.desk.icon_search)).child(pages)
+}
+
 fn icons_panel(s: &App) -> El {
+    /// The most a search shows: past this, another letter finds it sooner.
+    const MOST: usize = 270;
+    let list = s.icons_listed();
+    if list.is_empty() {
+        return small("No icon has those words.");
+    }
     let mut tiles = row().w_full().gap(6.0).flex_wrap();
-    for (name, _) in render::svg::ICONS {
-        let mut tile = control(&format!("icon-{name}"), name, false, move |s, _| {
+    for &(name, label) in list.iter().take(MOST) {
+        let mut tile = control(&format!("icon-{name}"), label, false, move |s, _| {
             s.put_icon(name);
             s.close_panel();
         })
         .size(40.0, 40.0)
         .fill(paper())
-        .help(name.to_string());
-        if let Some(image) = s.icon_thumbs.get(name) {
+        .help(label.to_string());
+        if let Some(Some(image)) = s.desk.tiles.get(name) {
             tile = tile.child(el().size(30.0, 30.0).pixels_fit(image.pixels(), SurfaceFit::Fit));
         }
         tiles = tiles.child(tile);
     }
     tiles
+}
+
+/// Every typeface of the computer, one under the other, each name in its own letters.
+fn fonts_panel(s: &App) -> El {
+    let list = s.fonts_listed();
+    if list.is_empty() {
+        return small("No typeface of this computer has that name.");
+    }
+    let used = s.pen().font.family();
+    let mut rows = col().key("fonts").w_full().gap(2.0);
+    for face in list {
+        let (family, on) = (face.family, face.family == used);
+        let picture = s.desk.names.get(&(family, on));
+        let shown = match picture {
+            Some(Some((image, w, h))) => row().child(el().size(*w, *h).pixels_fit(image.pixels(), SurfaceFit::Fit).a11y_hidden()),
+            // One of symbols has no letters to write its name with.
+            Some(None) => row().gap(8.0).center_y().child(words(family, on)).child(text("symbols".to_string()).font(type_::LABEL).color(if on { on_accent() } else { dim() })),
+            None => row().child(words(family, on)),
+        };
+        rows = rows.child(
+            row()
+                .key(format!("font-{family}"))
+                .role("button")
+                .label(family.to_string())
+                .focusable(true)
+                .focus_selected(on)
+                .preserve_focus_on_press(true)
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if on { coral() } else { Color::TRANSPARENT })
+                .hover(Color::WHITE.alpha(0.08))
+                .on_press(move |s: &mut App| {
+                    s.restyle(|p| p.font = FontChoice::by_id(family).unwrap_or(p.font));
+                    s.panel_changed();
+                })
+                .child(shown),
+        );
+    }
+    rows
 }
 
 fn refused(s: &App) -> Option<El> {
@@ -421,7 +505,7 @@ fn barcode_form(s: &App) -> El {
 fn open_panel(s: &App, wide: bool) -> Option<El> {
     let (anchor, w, body) = match s.desk.open {
         Panel::None => return None,
-        Panel::Icons => ("add-icon", 336.0, icons_panel(s)),
+        Panel::Icons => ("add-icon", 440.0, icons_panel(s)),
         Panel::Qr => ("add-qr", 300.0, qr_form(s)),
         Panel::Barcode => ("add-barcode", 300.0, barcode_form(s)),
         Panel::Shapes => {
@@ -429,7 +513,7 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
             let c = c.children(deco_style(s));
             ("add-shape", 314.0, if s.deco().is_some() { c.child(control("undecorate-here", "Remove decoration", false, |s, _| s.undecorate()).w_full().child(words("Remove decoration", false))) } else { c })
         }
-        Panel::Fonts => ("font", 290.0, font_picker(s)),
+        Panel::Fonts => ("font", 340.0, fonts_panel(s)),
         Panel::Print => ("print-options", 290.0, col().w_full().gap(GAP).child(density_control(s)).child(copies_control(s))),
         Panel::Ticket => ("ticket-options", 340.0, ticket_settings(s)),
         Panel::About => ("about", 380.0, about(s)),
@@ -440,7 +524,12 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         (false, false) => Placement::TopStart,
     };
     let body = col().w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body);
-    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).fill(panel()).child(body), 12.0)
+    let top = match s.desk.open {
+        Panel::Icons => Some(icons_head(s)),
+        Panel::Fonts => Some(search_box("font-search", "Search the typefaces", "Search", &s.desk.font_search, |s| &mut s.desk.font_search)),
+        _ => None,
+    };
+    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).gap(GAP).fill(panel()).children(top).child(body), 12.0)
         .fill(panel())
         .modal(true, |s: &mut App| s.close_panel());
     Some(popover::anchored(kit(), surface, anchor, place, 8.0))
@@ -448,8 +537,11 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
 
 /// Behind the name: which build this is, and how an assistant prints with it.
 fn about(s: &App) -> El {
-    col().w_full().gap(GAP).child(text(version::long()).font(type_::LABEL).color(dim()).wrap()).children(s.update.as_ref().map(update_banner)).child(mcp_section(s))
+    col().w_full().gap(GAP).child(text(version::long()).font(type_::LABEL).color(dim()).wrap()).children(s.update.as_ref().map(update_banner)).child(mcp_section(s)).child(head("Drawings")).child(small(CREDITS))
 }
+
+/// The licences of the drawings ask for this. The whole list is in the files beside the app.
+const CREDITS: &str = "Emoji: Noto Emoji by Google (SIL OFL 1.1), words by emojibase (MIT). Spices: Icons by Food Icon Pack (foodiconpack.com, CC BY 4.0); coffee beans by Boxicons (MIT). Basic icons: Bootstrap Icons (MIT). Shapes: Material Design by Google (Apache 2.0), Beer CSS, Phosphor and Material Design Icons, and works in the public domain from Openclipart and Wikimedia Commons.";
 
 /// A ready-made ticket keeps the settings it always had.
 fn ticket_settings(s: &App) -> El {
@@ -489,6 +581,10 @@ fn sheet_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if e.is_command('a') && s.lines.get(s.line_at).is_some_and(|l| l.text.range() == (0, l.text.text.len())) {
         s.pick_all_lines();
+        return true;
+    }
+    if e.is_command('z') && !m.shift && s.put_back() {
+        tx.scroll_into_view("sheet-caret");
         return true;
     }
     let done = match &e.key {
@@ -578,7 +674,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
         out.push(el().absolute(x, y).size(w * z, h * z).fill(coral().alpha(0.45)).a11y_hidden().inert());
     }
     if let (Some(stop), false) = (s.caret_stop(), several) {
-        let dark = s.lines.get(s.line_at).is_some_and(|l| l.deco.map_or(l.pen.invert, |d| d.filled));
+        let dark = s.lines.get(s.line_at).is_some_and(|l| l.deco.map_or(l.pen.invert, |d| d.dark()));
         let (x, y) = at(stop.x, stop.y);
         out.push(el().key("sheet-caret").absolute(x - 1.0, y).size(2.0, (stop.h * z).max(8.0)).fill(if dark { paper() } else { paper_ink() }).a11y_hidden().inert());
         if s.lines.iter().all(|l| l.text.text.is_empty()) {
@@ -638,29 +734,37 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
                 }),
         );
     }
-    // "+" beside the line, off the paper so that it covers nothing.
-    if let (Some(spot), false) = (s.desk.spots.get(row.end.saturating_sub(1)), several || row.len() >= crate::app::desk::MAX_PARTS) {
+    // "+" and "−" beside the line, off the paper so that they cover nothing.
+    if let (Some(spot), false) = (s.desk.spots.get(row.end.saturating_sub(1)), several) {
+        const APART: f32 = PLUS + 8.0;
         let (x, y) = if s.desk.lying {
-            (at(spot.0.end as f32, 0.0).0 - PLUS, y0 - PLUS - 6.0)
+            (at(spot.0.end as f32, 0.0).0 - PLUS - APART, y0 - PLUS - 6.0)
         } else {
             (x0 + w + 12.0, at(0.0, (spot.1.start + spot.1.end) as f32 / 2.0).1 - PLUS / 2.0)
         };
-        out.push(
-            el().key("divide")
+        let round = |key: &str, name: &str, x: f32, sign: &'static Icon, press: fn(&mut App)| {
+            el().key(key.to_string())
                 .role("button")
-                .label("Another part on this line".to_string())
-                .help("Another part on this line")
+                .label(name.to_string())
+                .help(name.to_string())
                 .focusable(true)
                 .preserve_focus_on_press(true)
-                .absolute(x, y.max(0.0))
+                .absolute(x.max(0.0), y.max(0.0))
                 .size(PLUS, PLUS)
                 .radius(PLUS / 2.0)
                 .center()
                 .fill(coral())
                 .border(2.0, on_accent())
-                .on_press(|s: &mut App| s.divide_line())
-                .child(icon(&PLUS_SIGN, 16.0).color(on_accent())),
-        );
+                .on_press(press)
+                .child(icon(sign, 16.0).color(on_accent()))
+        };
+        if row.len() < crate::app::desk::MAX_PARTS {
+            out.push(round("divide", "Another part on this line", x, &PLUS_SIGN, |s| s.divide_line()));
+        }
+        if s.can_remove() {
+            let name = if row.len() > 1 { "Take this part out (Ctrl+Z brings it back)" } else { "Take this line out (Ctrl+Z brings it back)" };
+            out.push(round("remove-part", name, x + APART, &MINUS_SIGN, |s| s.remove_part()));
+        }
     }
     out
 }
@@ -1198,6 +1302,56 @@ mod tests {
         }
         key(&mut rt, rune::Key::Text("!".into()));
         assert_eq!(rt.state.lines[1].words(), "2:balloon-fill:!");
+    }
+
+    #[test]
+    fn minus_is_beside_the_plus_only_while_there_is_something_to_take_out() {
+        let shown = |rt: &rune::Runtime<App>| rt.elements().iter().any(|e| e.key.as_deref() == Some("remove-part"));
+        assert!(!shown(&window((1180.0, 820.0), |_| {})));
+        for turned in [false, true] {
+            let mut rt = window((868.0, 629.0), |s| {
+                s.lines[0].write("Coffee");
+                s.divide_line();
+                s.lines[1].write("1.20");
+                s.desk.turned = turned;
+                s.touch();
+            });
+            let (plus, [x, y, w, h]) = (rect(&rt, "divide"), rect(&rt, "remove-part"));
+            assert!(x >= plus[0] + plus[2] && y == plus[1] && x + w <= 868.0 && y + h <= 629.0, "{plus:?} {x} {y}");
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.lines.len(), 1);
+            rt.key(rune::KeyEvent { key: rune::Key::Command('z'), mods: rune::Mods::default() });
+            assert_eq!(rt.state.lines.iter().map(|l| l.words()).collect::<Vec<_>>(), ["Coffee", "1.20"]);
+        }
+    }
+
+    #[test]
+    fn the_icons_and_the_typefaces_are_looked_through_by_typing() {
+        let has = |rt: &rune::Runtime<App>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+        let typed = |rt: &mut rune::Runtime<App>, word: &str| {
+            for c in word.chars() {
+                rt.key(rune::KeyEvent { key: rune::Key::Text(c.to_string().into()), mods: rune::Mods::default() });
+                rt.invalidate();
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let mut rt = window((1180.0, 820.0), |s| s.toggle_panel(Panel::Icons));
+        assert!(!has(&rt, "icon-cinnamon"));
+        typed(&mut rt, "canela");
+        assert!(has(&rt, "icon-cinnamon") && rt.state.desk.tiles.contains_key("cinnamon"));
+        assert_eq!(rt.state.lines[0].words(), "", "nothing goes to the paper");
+        let family = crate::render::faces::all()[0].family;
+        let mut rt = window((1180.0, 820.0), |s| s.toggle_panel(Panel::Fonts));
+        typed(&mut rt, family);
+        let [x, y, w, h] = rect(&rt, &format!("font-{family}"));
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.lines[0].pen.font.family(), family);
     }
 
     #[test]
