@@ -545,17 +545,21 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
 
     // The box that has the keys is not seen: the letters are the ones that will be printed. Rune gives
     // no keys to a box with no opacity at all, so it keeps a trace of it.
-    if let (Some(line), Some(spot)) = (s.lines.get(s.line_at), s.desk.spots.get(s.line_at)) {
+    //
+    // It is one box for every line, and it is there before a new line has been drawn: a box of its own
+    // for each would lose the letters typed between Enter and the next drawing.
+    if let Some(line) = s.lines.get(s.line_at) {
+        let nowhere = (0..1, 0..1);
+        let spot = s.desk.spots.get(s.line_at).or(s.desk.spots.last()).map_or(nowhere, |spot| (spot.0.clone(), spot.1.clone()));
         let (x, y) = at(spot.0.start as f32, spot.1.start as f32);
-        let i = s.line_at;
         let input = rune::text_input(&line.text, type_::BODY)
-            .key(format!("sheet-line-{i}"))
-            .label(format!("Line {}", i + 1))
+            .key("sheet-line")
+            .label(format!("Line {}", s.line_at + 1))
             .color(Color::TRANSPARENT)
             .caret(Color::TRANSPARENT, Color::TRANSPARENT)
             .on_input_key(sheet_key)
             .on_submit(|s: &mut App, _: &mut Tx| s.break_line())
-            .on_edit(move |s: &mut App| s.line_edit_mut(i))
+            .on_edit(|s: &mut App| s.line_edit_mut(s.line_at))
             .on_input_change(|s: &mut App, tx: &mut Tx| {
                 s.touch();
                 tx.scroll_into_view("sheet-caret");
@@ -1106,6 +1110,32 @@ mod tests {
         rt.key(rune::KeyEvent { key: rune::Key::Text("H".into()), mods: rune::Mods::default() });
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.lines[0].words(), "H");
+    }
+
+    #[test]
+    fn no_letter_is_lost_after_enter_however_fast_the_typing() {
+        let said = "um dois\ntres quatro\ncinco\nseis\nsete\noito";
+        // How many keys come between two frames, and how many frames between two drawings.
+        for (keys, frames) in [(1, 1), (1, 2), (1, 5), (3, 1), (3, 3), (100, 1)] {
+            let mut rt = window((868.0, 629.0), |_| {});
+            for (n, c) in said.chars().enumerate() {
+                let key = match c {
+                    '\n' => rune::Key::Enter,
+                    c => rune::Key::Text(c.to_string().into()),
+                };
+                rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+                if n % keys == keys - 1 {
+                    rt.invalidate();
+                    rt.frame(1.0 / 60.0);
+                }
+                if n % (keys * frames) == keys * frames - 1 {
+                    rt.state.refresh();
+                }
+            }
+            rt.frame(1.0 / 60.0);
+            let lines = rt.state.lines.iter().map(|l| l.words()).collect::<Vec<_>>().join("\n");
+            assert_eq!(lines, said, "{keys} keys a frame, a drawing every {frames} frames");
+        }
     }
 
     #[test]
