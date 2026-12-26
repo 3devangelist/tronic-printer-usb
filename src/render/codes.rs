@@ -82,9 +82,7 @@ pub fn code(data: &str, opts: CodeOpts) -> Result<Bitmap, String> {
     }
     let body = match opts.kind {
         CodeKind::Qr => qr(data, opts.ec)?,
-        CodeKind::Code128 => bars(&Code128::new(format!("\u{0181}{data}")).map_err(|e| format!("Code 128: {e}"))?.encode(), 3, 120),
-        CodeKind::Code39 => bars(&Code39::new(data.to_uppercase()).map_err(|e| format!("Code 39: {e}"))?.encode(), 2, 120),
-        CodeKind::Ean13 => bars(&EAN13::new(data).map_err(|e| format!("EAN-13 wants 12 or 13 digits: {e}"))?.encode(), 3, 120),
+        kind => bars(&bar_modules(data, kind)?, if kind == CodeKind::Code39 { 2 } else { 3 }, 120),
     };
     if !opts.caption {
         return Ok(body);
@@ -96,6 +94,16 @@ pub fn code(data: &str, opts: CodeOpts) -> Result<Bitmap, String> {
 /// The bars of a Code 128 barcode for `data` (1 is a bar, 0 a space), for tickets that draw their own.
 pub fn code128_modules(data: &str) -> Result<Vec<u8>, String> {
     Ok(Code128::new(format!("\u{0181}{data}")).map_err(|e| format!("Code 128: {e}"))?.encode())
+}
+
+/// The bars of a barcode (1 is a bar, 0 a space), or what is wrong with its data.
+pub(super) fn bar_modules(data: &str, kind: CodeKind) -> Result<Vec<u8>, String> {
+    match kind {
+        CodeKind::Qr => Err("a QR code has no bars".into()),
+        CodeKind::Code128 => code128_modules(data),
+        CodeKind::Code39 => Ok(Code39::new(data.to_uppercase()).map_err(|e| format!("Code 39: {e}"))?.encode()),
+        CodeKind::Ean13 => Ok(EAN13::new(data).map_err(|e| format!("EAN-13 wants 12 or 13 digits: {e}"))?.encode()),
+    }
 }
 
 /// The symbol itself: how many modules across, and which are dark, row by row.

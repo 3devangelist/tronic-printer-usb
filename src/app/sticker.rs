@@ -108,14 +108,14 @@ fn write_words(edit: &mut TextEdit, words: &str) {
     for piece in svg::pieces(words) {
         match piece {
             Piece::Text(t) => edit.insert(t),
-            Piece::Icon(name) => edit.insert_pill(name, ICON_LABEL),
+            Piece::Icon(name) | Piece::Object(name) => edit.insert_pill(name, ICON_LABEL),
         }
     }
 }
 
 fn paragraph(text: String, pen: Pen) -> Paragraph {
     let Pen { font, px, bold, align, invert } = pen;
-    Paragraph { text, font, px, bold, align, invert }
+    Paragraph { text, font, px, bold, align, invert, ..Paragraph::default() }
 }
 
 /// A text as the lines of the sheet: always at least one, and never more than a ticket takes. The

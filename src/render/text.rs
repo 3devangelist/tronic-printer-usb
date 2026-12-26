@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fontdue::layout::{CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle, WrapStyle};
 use fontdue::{Font, FontSettings};
 
+use super::inline::Drawn;
 use super::svg;
 use crate::protocol::{Bitmap, WIDTH_DOTS};
 
@@ -444,9 +445,18 @@ fn icon_side(px: f32) -> f32 {
     (px * 0.9).round().max(8.0)
 }
 
-/// The room a character takes on its line, a pictogram included.
-fn advance(font: &Font, c: char, px: f32) -> f32 {
-    if svg::icon_of_char(c).is_some() {
+/// Blank dots left and right of a code or a picture in a line, and above and below it.
+pub(super) const OBJECT_GAP: usize = 4;
+
+fn object_of(c: char, objects: &[Drawn]) -> Option<&Bitmap> {
+    objects.get(svg::object_of_char(c)?).map(|d| &d.0)
+}
+
+/// The room a character takes on its line, a pictogram or an object included.
+fn advance(font: &Font, c: char, px: f32, objects: &[Drawn]) -> f32 {
+    if let Some(o) = object_of(c, objects) {
+        (o.width + 2 * OBJECT_GAP) as f32
+    } else if svg::icon_of_char(c).is_some() {
         icon_side(px) + (px * 0.1).ceil()
     } else {
         font.metrics(c, px).advance_width.ceil()
@@ -480,9 +490,12 @@ fn lay(font: &Font, text: &str, opts: &TextOpts, room: f32) -> (f32, Vec<Mark>) 
     (layout.height(), marks)
 }
 
-/// Letters and pictograms. fontdue only places the glyphs of a font, so the lines are broken here,
+/// The box of an object on its ticket: left, top, width, height.
+pub(super) type ObjectBox = (usize, usize, usize, usize);
+
+/// Letters, pictograms and objects. A line is as tall as its tallest object. fontdue only places the glyphs of a font, so the lines are broken here,
 /// at spaces and inside a word longer than a line, with the measures fontdue uses.
-fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32) -> Result<(f32, Vec<Mark>), String> {
+fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: &[Drawn]) -> Result<(f32, Vec<Mark>, Vec<ObjectBox>), String> {
     let px = opts.px;
     let metrics = font.horizontal_line_metrics(px).ok_or("this typeface has no line height")?;
     let step = metrics.new_line_size.ceil() * (1.0 + opts.line_gap / px.max(1.0));
@@ -490,13 +503,13 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32) -> Result
     for hard in text.split('\n') {
         let (mut line, mut at) = (Vec::new(), 0.0);
         for word in hard.split_inclusive(' ') {
-            let ink: f32 = word.trim_end().chars().map(|c| advance(font, c, px)).sum();
+            let ink: f32 = word.trim_end().chars().map(|c| advance(font, c, px, objects)).sum();
             if !line.is_empty() && at + ink > room {
                 lines.push(std::mem::take(&mut line));
                 at = 0.0;
             }
             for c in word.chars().filter(|c| !c.is_control()) {
-                let wide = advance(font, c, px);
+                let wide = advance(font, c, px, objects);
                 if c != ' ' && !line.is_empty() && at + wide > room {
                     lines.push(std::mem::take(&mut line));
                     at = 0.0;
@@ -507,19 +520,26 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32) -> Result
         }
         lines.push(line);
     }
-    let mut marks = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    let (mut marks, mut boxes, mut top) = (Vec::new(), Vec::new(), 0.0_f32);
+    for line in &lines {
+        let tallest = line.iter().filter_map(|c| object_of(*c, objects)).map(|o| o.height + 2 * OBJECT_GAP).max().unwrap_or(0);
+        let tall = step.max(tallest as f32);
         let end = line.iter().rposition(|c| *c != ' ').map_or(0, |k| k + 1);
-        let wide: f32 = line[..end].iter().map(|c| advance(font, *c, px)).sum();
+        let wide: f32 = line[..end].iter().map(|c| advance(font, *c, px, objects)).sum();
         let mut x = match opts.align {
             Align::Left => 0.0,
             Align::Center => ((room - wide) / 2.0).floor(),
             Align::Right => room - wide,
         };
-        let baseline = metrics.ascent.ceil() + (i as f32 * step).round();
+        let baseline = metrics.ascent.ceil() + (top + (tall - step) / 2.0).round();
         for &c in &line[..end] {
-            let wide = advance(font, c, px);
-            if let Some(name) = svg::icon_of_char(c) {
+            let wide = advance(font, c, px, objects);
+            if let Some(o) = object_of(c, objects) {
+                let (left, y) = (x.max(0.0).round() + OBJECT_GAP as f32, (top + (tall - o.height as f32) / 2.0).round());
+                let coverage = (0..o.height).flat_map(|y| (0..o.width).map(move |x| (x, y))).map(|(x, y)| if o.get(x, y) { 255 } else { 0 }).collect();
+                marks.push(Mark { x: left, y, width: o.width, height: o.height, coverage });
+                boxes.push((left as usize, y as usize, o.width, o.height));
+            } else if let Some(name) = svg::icon_of_char(c) {
                 let side = icon_side(px);
                 let icon = svg::icon_at(name, side as u32)?;
                 let coverage = (0..icon.height).flat_map(|y| (0..icon.width).map(move |x| (x, y))).map(|(x, y)| if icon.get(x, y) { 255 } else { 0 }).collect();
@@ -534,22 +554,35 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32) -> Result
             }
             x += wide;
         }
+        top += tall;
     }
-    Ok((lines.len() as f32 * step, marks))
+    Ok((top, marks, boxes))
 }
 
 /// How wide the longest word of `text` is set, in dots, counted the way the layout does (each
 /// letter takes a whole number of dots).
-pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32) -> Result<f32, String> {
+pub(super) fn widest_word(text: &str, choice: FontChoice, px: f32, objects: &[Drawn]) -> Result<f32, String> {
     let font = font(choice)?;
-    let width = |word: &str| word.chars().map(|c| advance(&font, c, px)).sum::<f32>();
+    let width = |word: &str| word.chars().map(|c| advance(&font, c, px, objects)).sum::<f32>();
     Ok(text.split_whitespace().map(width).fold(0.0, f32::max))
+}
+
+/// How wide the longest line of `text` is when nothing makes it wrap, in dots.
+pub(super) fn widest_line(text: &str, choice: FontChoice, px: f32, objects: &[Drawn]) -> Result<f32, String> {
+    let font = font(choice)?;
+    let width = |line: &str| line.trim_end().chars().map(|c| advance(&font, c, px, objects)).sum::<f32>();
+    Ok(text.lines().map(width).fold(0.0, f32::max))
 }
 
 /// Text wrapped to `width` dots. An empty string is an error so the UI can say so.
 ///
 /// The pocket rolls are 384 dots wide; a label is 112, so the paper width has to be given.
 pub fn text_at(width: usize, text: &str, opts: TextOpts) -> Result<Bitmap, String> {
+    Ok(flow(width, text, opts, &[])?.0)
+}
+
+/// [`text_at`], with codes and pictures standing in the text, and where each of them landed.
+pub(super) fn flow(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) -> Result<(Bitmap, Vec<ObjectBox>), String> {
     if text.trim().is_empty() {
         return Err("nothing to print".into());
     }
@@ -560,11 +593,16 @@ pub fn text_at(width: usize, text: &str, opts: TextOpts) -> Result<Bitmap, Strin
     });
     let font = font(opts.font)?;
     let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
-    let (tall, marks) = if text.chars().any(|c| svg::icon_of_char(c).is_some()) {
-        lay_with_icons(&font, text, &opts, room)?
+    let (tall, marks, mut boxes) = if text.chars().any(|c| svg::icon_of_char(c).is_some() || object_of(c, objects).is_some()) {
+        lay_with_icons(&font, text, &opts, room, objects)?
     } else {
-        lay(&font, text, &opts, room)
+        let (tall, marks) = lay(&font, text, &opts, room);
+        (tall, marks, Vec::new())
     };
+    for b in &mut boxes {
+        b.0 += opts.margin_x as usize;
+        b.1 += opts.margin_y as usize;
+    }
 
     let height = tall.ceil() as usize + 2 * opts.margin_y as usize;
     let mut gray = vec![255u8; width * height];
@@ -589,7 +627,7 @@ pub fn text_at(width: usize, text: &str, opts: TextOpts) -> Result<Bitmap, Strin
             }
         }
     }
-    Ok(bitmap)
+    Ok((bitmap, boxes))
 }
 
 /// Text wrapped to the pocket roll ([`WIDTH_DOTS`]). An empty string is an error so the UI can

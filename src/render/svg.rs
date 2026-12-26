@@ -14,6 +14,7 @@ use resvg::{tiny_skia, usvg};
 
 use super::draw;
 use super::label;
+use super::inline::Object;
 use crate::protocol::Bitmap;
 
 /// A pixel has to be at least this opaque to be ink. The anti-aliased edge of a shape fades out,
@@ -130,6 +131,8 @@ pub enum Piece<'a> {
     Text(&'a str),
     /// The name of one of [`ICONS`].
     Icon(&'static str),
+    /// What stands between the colons for a code, a picture or a divider (see `inline::Object`).
+    Object(&'a str),
 }
 
 /// How a pictogram is written inside a text: its name between colons, `:heart-fill:`.
@@ -151,6 +154,13 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
             out.push(Piece::Icon(name));
             from = close + 1;
             at = from;
+        } else if Object::parse(name).is_some() {
+            if from < open {
+                out.push(Piece::Text(&text[from..open]));
+            }
+            out.push(Piece::Object(name));
+            from = close + 1;
+            at = from;
         } else {
             // The colon that closes nothing may open the next one.
             at = close;
@@ -165,17 +175,32 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 /// The characters pictograms take while a text is laid out: private ones, that no font means.
 const ICON_CHARS: u32 = 0xE000;
 
-/// The text with one character for each pictogram, as `text::text_at` draws them.
-pub(super) fn with_icon_chars(text: &str) -> String {
+/// The characters the codes and pictures of a text take, in the order they come.
+const OBJECT_CHARS: u32 = 0xF000;
+
+/// The text with one character for each pictogram and each object, as `text::flow` draws them, and
+/// the objects.
+pub(super) fn with_icon_chars(text: &str) -> (String, Vec<Object>) {
     let char_of = |name: &str| ICONS.iter().position(|(n, _)| *n == name).and_then(|i| char::from_u32(ICON_CHARS + i as u32));
-    let mut out = String::with_capacity(text.len());
+    let (mut out, mut objects) = (String::with_capacity(text.len()), Vec::new());
     for piece in pieces(text) {
         match piece {
             Piece::Text(t) => out.push_str(t),
             Piece::Icon(name) => out.extend(char_of(name)),
+            Piece::Object(name) => {
+                if let Some(o) = Object::parse(name) {
+                    out.extend(char::from_u32(OBJECT_CHARS + objects.len() as u32));
+                    objects.push(o);
+                }
+            }
         }
     }
-    out
+    (out, objects)
+}
+
+/// The object a character stands for, by its place in the text.
+pub(super) fn object_of_char(c: char) -> Option<usize> {
+    (c as u32).checked_sub(OBJECT_CHARS).map(|i| i as usize).filter(|i| *i < 0x800)
 }
 
 /// The pictogram a character stands for.

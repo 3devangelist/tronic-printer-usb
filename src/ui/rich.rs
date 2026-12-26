@@ -31,7 +31,7 @@ fn shown_words(words: &str) -> El {
     for piece in svg::pieces(words) {
         match piece {
             Piece::Text(t) => out.push_str(t),
-            Piece::Icon(name) => {
+            Piece::Icon(name) | Piece::Object(name) => {
                 let start = out.len();
                 out.push_str(ICON_LABEL);
                 let style = PillStyle::new().bg(Color::TRANSPARENT).fg(ink());
