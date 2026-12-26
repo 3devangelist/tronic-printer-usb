@@ -2076,7 +2076,10 @@ fn the_indicator_turns_green_when_the_printer_shows_up_and_grey_again_when_it_le
     rt.state.apply(usb::Event::Disconnected);
     rt.invalidate();
     settle(&mut rt);
-    assert!(has_text(&rt, "Waiting for the printer"), "nobody pressed anything");
+    assert!(has_text(&rt, voice::went_away()), "nobody pressed anything, and it says the printer left");
+    assert!(has_text(&rt, voice::waiting_detail(true)), "and how to bring it back, whole");
+    assert!(has_text(&rt, voice::WENT_AWAY_NOTE), "and why the green light proves nothing");
+    assert_ne!(pill_fill(&rt), style::linked());
 }
 
 #[test]

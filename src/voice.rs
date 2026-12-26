@@ -12,6 +12,12 @@ pub fn offline() -> &'static str {
     "Waiting for the printer"
 }
 
+/// The same once a printer that was there is gone. The PC cannot tell a printer that switched itself
+/// off from a pulled cable, so neither is claimed.
+pub fn went_away() -> &'static str {
+    "The printer went away"
+}
+
 /// The indicator when the printer is there.
 pub const DETECTED: &str = "Tronic detected";
 
@@ -28,6 +34,14 @@ pub const WAITING_STEPS: [&str; 2] = [
     "2. Hold the button for 3 s, until it blinks green.",
 ];
 pub const WAITING_NOTE: &str = "Steady green can also mean it is off.";
+/// The note once it was there and left: it switches itself off after a while, and its light then
+/// stays green on the cable.
+pub const WENT_AWAY_NOTE: &str = "It sleeps after a while. Steady green can mean off.";
+
+/// The second line of the indicator while no printer is on the cable.
+pub fn waiting_detail(went_away: bool) -> &'static str {
+    if went_away { "Asleep? Hold its button for 3 s" } else { "Cable in, then hold its button" }
+}
 
 /// What the printer is up to, by how far along the job is (0 to 1).
 pub fn printing(progress: f32) -> &'static str {
@@ -418,7 +432,7 @@ mod tests {
     #[test]
     fn nothing_here_talks_about_bluetooth_any_more() {
         let lines = TAGLINES.iter().chain(&GHOST_ASLEEP).copied().chain(ERROR_TALK.iter().map(|(_, l)| *l));
-        for line in lines.chain([offline(), no_printer(), DETECTED, TROUBLE, WAITING_HINT, WAITING_STEPS[0], WAITING_STEPS[1], WAITING_NOTE]) {
+        for line in lines.chain([offline(), went_away(), waiting_detail(false), waiting_detail(true), WENT_AWAY_NOTE, no_printer(), DETECTED, TROUBLE, WAITING_HINT, WAITING_STEPS[0], WAITING_STEPS[1], WAITING_NOTE]) {
             assert!(!line.to_lowercase().contains("bluetooth"), "{line}");
         }
     }

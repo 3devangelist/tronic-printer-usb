@@ -692,6 +692,9 @@ use crate::voice;
         assert_eq!((app.battery, app.info.model.as_deref()), (None, None));
         assert_eq!(app.printer_view(), PrinterView::Waiting, "back to waiting by itself");
         assert!(app.error.is_none(), "a printer that is switched off is not an error");
+        assert_eq!((app.waiting_title(), app.status.as_str()), (voice::went_away(), voice::went_away()), "it was there: it says it left");
+        app.apply(Event::Connected(usb::NAME.into()));
+        assert!(!app.went_away, "and forgets it once the printer is back");
     }
 
     #[test]

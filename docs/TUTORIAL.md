@@ -26,6 +26,8 @@ Install it, or extract the portable version ([where to download](../README.md#do
 **Tronic Printer USB** (`tronic-printer.exe`).
 
 - **Waiting for the printer**, in grey: the PC does not see it yet. Go back to step 1.
+- **The printer went away**, in grey: it was there, but it fell asleep or was unplugged. Hold its button
+  for about 3 seconds. Ours switched itself off after 20 minutes, even with the cable in.
 - **Tronic detected**, in green, like the light of the printer on the cable: ready.
 
 <!-- CAPTURA: app a mostrar "Waiting for the printer" em cinzento -->
@@ -114,6 +116,9 @@ Instala-a, ou extrai a versão portátil ([onde descarregar](../README.md#descar
 **Tronic Printer USB** (`tronic-printer.exe`).
 
 - **Waiting for the printer** ("à espera da impressora"), a cinzento: o PC ainda não a vê. Volta ao passo 1.
+- **The printer went away** ("a impressora foi-se embora"), a cinzento: estava lá, mas adormeceu ou foi
+  desligada do cabo. Mantém o botão dela premido cerca de 3 segundos. A nossa desligava-se sozinha ao fim
+  de 20 minutos, mesmo com o cabo ligado.
 - **Tronic detected** ("Tronic detetada"), a verde, como a luz da impressora no cabo: está pronta.
 
 <!-- CAPTURA: app a mostrar "Waiting for the printer" em cinzento -->

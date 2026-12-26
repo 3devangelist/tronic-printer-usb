@@ -180,6 +180,8 @@ pub struct App {
     pub finger_art: Option<Image>,
     /// When the printer was last seen to leave (0 at the start): the demonstration begins there.
     pub waiting_since: f64,
+    /// A printer was there and left: it fell asleep or was unplugged, and the screen says so.
+    pub went_away: bool,
     /// The demonstration held still at this moment, for a snapshot.
     pub coach_at: Option<f64>,
     /// The title last given to the window, so it is only set when it changes.
@@ -376,6 +378,7 @@ impl Default for App {
             cable_art: None,
             finger_art: None,
             waiting_since: 0.0,
+            went_away: false,
             coach_at: None,
             title_shown: String::new(),
             fx_on: false,
@@ -587,7 +590,7 @@ impl App {
     /// The window title doubles as a status line, so the taskbar says what the printer is doing.
     pub fn window_title(&self) -> String {
         let state = match self.printer_view() {
-            PrinterView::Waiting => voice::offline().to_string(),
+            PrinterView::Waiting => self.waiting_title().to_string(),
             PrinterView::Printing(p) => format!("Printing {:.0}%", p * 100.0),
             PrinterView::Trouble(_) => voice::TROUBLE.to_string(),
             PrinterView::Detected => match self.battery {
@@ -596,6 +599,11 @@ impl App {
             },
         };
         format!("{APP_NAME} · {state}")
+    }
+
+    /// What the indicator says while no printer is there: never seen yet, or gone.
+    pub fn waiting_title(&self) -> &'static str {
+        if self.went_away { voice::went_away() } else { voice::offline() }
     }
 
     /// How the printer is doing (see [`PrinterView`]).
@@ -1608,6 +1616,7 @@ impl App {
             Event::Connected(name) => {
                 self.status = voice::DETECTED.into();
                 self.link = Link::Online(name);
+                self.went_away = false;
                 // It starts clean: a print that died when the printer left must not latch the
                 // machine. `Done` stays, the effects still read its stamp.
                 self.trouble = None;
@@ -1616,6 +1625,7 @@ impl App {
                 }
             }
             Event::Disconnected => {
+                self.went_away |= matches!(self.link, Link::Online(_));
                 self.link = Link::Offline;
                 self.waiting_since = self.clock;
                 self.battery = None;
@@ -1624,7 +1634,7 @@ impl App {
                 if self.printing.is_busy() {
                     self.printing = Printing::Failed { at: self.clock };
                 }
-                self.status = voice::offline().into();
+                self.status = self.waiting_title().into();
             }
             Event::Info(info) => {
                 if info.battery.is_some() {

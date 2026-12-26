@@ -1722,7 +1722,7 @@ fn status_pill(s: &App) -> El {
 /// The two lines of the indicator: what it is, and what to know about it.
 fn indicator_lines(s: &App, view: &PrinterView) -> (String, String) {
     match view {
-        PrinterView::Waiting => (voice::offline().to_string(), "Cable in, then hold its button".to_string()),
+        PrinterView::Waiting => (s.waiting_title().to_string(), voice::waiting_detail(s.went_away).to_string()),
         PrinterView::Detected => {
             let state = s.info.state.map_or("on the USB cable", |state| state.summary());
             (voice::DETECTED.to_string(), state.to_string())
@@ -1745,7 +1745,8 @@ fn print_footer(s: &App) -> El {
             let color = if still || coach.step == n { ink() } else { dim() };
             steps = steps.child(text(line.to_string()).font(type_::LABEL).color(color).wrap());
         }
-        out = out.child(steps.child(text(voice::WAITING_NOTE.to_string()).font(type_::LABEL).color(dim()).wrap()));
+        let note = if s.went_away { voice::WENT_AWAY_NOTE } else { voice::WAITING_NOTE };
+        out = out.child(steps.child(text(note.to_string()).font(type_::LABEL).color(dim()).wrap()));
     }
     out.child(
         row()
