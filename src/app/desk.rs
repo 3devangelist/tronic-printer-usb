@@ -873,9 +873,15 @@ impl App {
         self.desk.length_mm = None;
         self.desk.gallery = Gallery::Closed;
         self.follow_lines();
-        let first = self.lines.iter().position(|l| l.text.pills().next().is_none()).unwrap_or(0);
+        // The first words, up to a pictogram or the end of their line.
+        let words = |l: &Line| {
+            let text = &l.text.text;
+            let pill = l.text.pills().map(|(r, _)| r.start).min().unwrap_or(text.len());
+            text.find('\n').unwrap_or(text.len()).min(pill)
+        };
+        let first = self.lines.iter().position(|l| words(l) > 0).unwrap_or(0);
         self.pick_line(first);
-        let end = self.lines[first].text.text.len();
+        let end = words(&self.lines[first]);
         self.lines[first].text.set_selection(0, end);
         self.touch();
     }
@@ -1165,6 +1171,8 @@ mod tests {
             s.use_template(t);
             s.refresh();
             assert_eq!(s.desk.turned, t.turned());
+            let first = ["Your shop", "To", "Spice", ""][Template::ALL.iter().position(|a| *a == t).unwrap()];
+            assert_eq!(s.lines[s.line_at].selected_words(), first, "ready to be written over");
             if t == Template::Blank {
                 continue;
             }

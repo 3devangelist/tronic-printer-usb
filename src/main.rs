@@ -183,6 +183,8 @@ fn setup(s: &mut App, waker: Waker) {
         if s.desk.gallery != Gallery::Closed {
             s.make_samples();
         }
+        // A scene drew its ticket before there was anywhere to keep the picture.
+        s.touch();
     }
     profile("palette", t);
     t = Instant::now();
