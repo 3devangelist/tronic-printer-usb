@@ -543,7 +543,8 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
     let spots = || s.lines.iter().zip(&s.desk.spots);
     let several = s.picked_count() > 1;
 
-    // The box that has the keys is not seen: the letters are the ones that will be printed.
+    // The box that has the keys is not seen: the letters are the ones that will be printed. Rune gives
+    // no keys to a box with no opacity at all, so it keeps a trace of it.
     if let (Some(line), Some(spot)) = (s.lines.get(s.line_at), s.desk.spots.get(s.line_at)) {
         let (x, y) = at(spot.0.start as f32, spot.1.start as f32);
         let i = s.line_at;
@@ -559,7 +560,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
                 s.touch();
                 tx.scroll_into_view("sheet-caret");
             });
-        out.push(el().absolute(x, y).size((spot.0.len() as f32 * z).max(20.0), (spot.1.len() as f32 * z).max(16.0)).clip_rounded(0.0).opacity(0.0).child(input.w_full()));
+        out.push(el().absolute(x, y).size((spot.0.len() as f32 * z).max(20.0), (spot.1.len() as f32 * z).max(16.0)).clip_rounded(0.0).opacity(0.002).child(input.w_full()));
     }
 
     for (i, (line, spot)) in spots().enumerate().filter(|(i, (l, _))| l.picked || *i == s.line_at) {
