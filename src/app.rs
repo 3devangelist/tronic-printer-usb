@@ -21,6 +21,7 @@ use crate::usb::{self, Cmd, DeviceInfo, Event};
 use crate::voice;
 
 pub mod coach;
+pub mod desk;
 pub mod sticker;
 
 /// The app's name, on the window and wherever it introduces itself. Not the original
@@ -272,6 +273,11 @@ pub struct App {
     pub lines_seen: String,
     /// The picked line: the one being typed, and the one the type controls change.
     pub line_at: usize,
+    /// The first window, with its columns of settings, in place of the one that works on the paper
+    /// (`TP_CLASSIC=1`).
+    pub classic: bool,
+    /// What the new window keeps about the sheet.
+    pub desk: desk::Desk,
     /// The QR code to join to the ticket, as filled in on its card.
     pub qr: sticker::QrCard,
     /// Why the card has no code to print yet, as of the last `refresh`.
@@ -426,6 +432,9 @@ impl Default for App {
             lines_seen: String::new(),
             lines: vec![sticker::Line { picked: true, ..sticker::Line::new("", sticker::Pen::of(&TextOpts::default())) }],
             line_at: 0,
+            // The tests of the first window are written for it.
+            classic: cfg!(test) || std::env::var_os("TP_CLASSIC").is_some(),
+            desk: desk::Desk::default(),
             qr: sticker::QrCard::default(),
             qr_error: None,
             theme: Theme::Plain,
@@ -491,7 +500,7 @@ pub const GHOST_MOVE: f64 = 26.0;
 pub const GHOST_SPOTS: u8 = 4;
 
 /// One line of text, in dots: about 3 mm of paper.
-const LINE_DOTS: u8 = 24;
+pub const LINE_DOTS: u8 = 24;
 /// The furthest the ghost's column leans while a hand drags its face, in radians (about nine
 /// degrees): enough to read as paper on a spring, not enough to leave the stage.
 pub const GHOST_SWING_MAX: f32 = 0.16;
@@ -833,6 +842,7 @@ impl App {
             self.theme_bodies.insert(self.theme.id(), body);
         }
         self.theme = theme;
+        self.desk.gallery = desk::Gallery::Closed;
         self.editing = None;
         self.edit_room = None;
         self.form_shuffle = 0;
@@ -938,6 +948,7 @@ impl App {
             closing_line: self.closing_line,
             lines: self.lines_to_preset(),
             qr: self.qr.to_preset(),
+            along: self.desk.turned.then(|| self.desk.length_mm.unwrap_or(0)),
         };
         match self.preset_index(name) {
             Some(i) => self.presets[i] = preset,
@@ -995,6 +1006,13 @@ impl App {
         self.closing_line = preset.closing_line;
         self.lines_from_preset(&preset.lines);
         self.qr = sticker::QrCard::from_preset(preset.qr.as_ref());
+        self.desk.turned = preset.along.is_some();
+        self.desk.length_mm = preset.along.filter(|mm| *mm > 0);
+        self.desk.gallery = desk::Gallery::Closed;
+        if !self.classic {
+            self.absorb_qr();
+            self.pick_line(0);
+        }
         // A ticket put back from a name is a fresh ticket: no box left open over its ink.
         self.editing = None;
         self.edit_room = None;
@@ -1073,11 +1091,23 @@ impl App {
                     None
                 }
             };
-            if let Ok((bitmap, regions)) = self.draw_ticket(&fields, qr.as_ref()) {
-                self.regions = regions;
+            let drawn = if self.styles_lines() {
+                self.draw_lines(qr.as_ref()).map(|(bitmap, spots)| {
+                    self.regions = self.line_regions(&spots, bitmap.height);
+                    self.desk.spots = spots;
+                    bitmap
+                })
+            } else {
+                self.draw_ticket(&fields, qr.as_ref()).map(|(bitmap, regions)| {
+                    self.regions = regions;
+                    bitmap
+                })
+            };
+            if let Ok(bitmap) = drawn {
                 // The preview and the print read this bitmap, not `compose`, so the pictogram
                 // belongs here too — on a row below the drawing, never over its ink.
-                shown_form = Some(self.with_icon(bitmap));
+                // Pictograms pinned across the paper have no place on a sheet turned along it.
+                shown_form = Some(if self.desk.turned && self.on_desk() { bitmap } else { self.with_icon(bitmap) });
             }
         } else if !(self.mode == Mode::Codes && self.editing == Some("_code")) {
             // Leaving the Text tab ends any form writing; the Codes sheet is the exception: its
@@ -1114,8 +1144,20 @@ impl App {
         }
         self.preview_cropped = false;
         self.preview_crop = 0;
-        let source: Option<&Bitmap> = shown_form.as_ref().or(self.composed.as_ref().ok());
-        let unchanged = self.preview.is_some() && source.is_some() && source == self.shown.as_ref();
+        let lay = self.desk.lying;
+        let mut desk_view = None;
+        if self.on_desk() {
+            let printed = if self.shows_blank_sheet() { None } else { self.composed.clone().ok() };
+            desk_view = self.desk_sheet(printed.as_ref());
+            if desk_view.is_none() {
+                // Something in it cannot be drawn: the paper stays as it was, and the window says why.
+                return;
+            }
+        } else {
+            self.desk.lying = false;
+        }
+        let source: Option<&Bitmap> = desk_view.as_ref().or(shown_form.as_ref()).or(self.composed.as_ref().ok());
+        let unchanged = lay == self.desk.lying && self.preview.is_some() && source.is_some() && source == self.shown.as_ref();
         if !unchanged {
             self.preview = match (source, &self.images) {
                 (Some(bitmap), Some(cache)) => {
@@ -1126,7 +1168,7 @@ impl App {
                     } else {
                         bitmap
                     };
-                    let (w, h, rgba) = render::preview_rgba(shown);
+                    let (w, h, rgba) = self.sheet_rgba(shown);
                     let image = cache.rgba(w, h, rgba);
                     if rune::is_headless() {
                         // A snapshot draws a single frame, so don't leave the picture pending. A real
@@ -1147,6 +1189,8 @@ impl App {
             if let Some(b) = source {
                 let offset = b.height.saturating_sub(MAX_PREVIEW_ROWS);
                 self.preview_crop = offset;
+                self.desk.at.1 -= offset as f32;
+                self.desk.size.1 -= offset as f32;
                 self.regions.retain_mut(|r| {
                     if r.y1 <= offset {
                         return false;
@@ -1583,6 +1627,10 @@ impl App {
     /// The bytes are untrusted: a bad image only reports an error and leaves the old picture alone,
     /// and an oversized decode is shrunk before it becomes a `Source`.
     pub fn paste_picture(&mut self, png: &[u8]) {
+        if self.on_desk() {
+            self.put_pasted(png);
+            return;
+        }
         let decoded = match image::load_from_memory(png) {
             Ok(image) => image,
             Err(e) => {
@@ -1803,6 +1851,11 @@ impl App {
         let pictures: Vec<PathBuf> = files.iter().filter(|f| gallery::is_image(f)).cloned().collect();
         if pictures.is_empty() {
             self.error = Some("That is not a picture I can print (png, jpg, bmp, gif or webp).".into());
+            return;
+        }
+        if self.on_desk() {
+            // On the sheet being written they go where the caret is.
+            pictures.iter().for_each(|p| self.put_picture(p));
             return;
         }
         let count = pictures.len();

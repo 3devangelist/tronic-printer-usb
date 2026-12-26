@@ -64,13 +64,19 @@ pub fn tools() -> Value {
                     "type": "array", "minItems": 1, "maxItems": 40,
                     "description": "Instead of text: paragraphs that each have their own look, like in a word processor. Not with a theme. Neighbours with invert make one black band. A word too long for the line shrinks its paragraph, to half the size at most.",
                     "items": { "type": "object", "required": ["text"], "properties": {
-                        "text": { "type": "string", "description": format!("New lines are kept; empty leaves a blank line. A name between colons, like :heart-fill:, prints a pictogram as a character of the text. Names: {}.", PICTOGRAMS.join(", ")) },
+                        "text": { "type": "string", "description": format!("New lines are kept; empty leaves a blank line. A name between colons, like :heart-fill:, prints a pictogram as a character of the text. In the same way :qr=small=example.com: puts a QR code (small, medium or large), :barcode=code128=12345: a barcode (code128, code39 or ean13), :picture=20=C%3A/photo.png: a picture file 20 mm wide, and :divider: a dashed line; write a colon inside them as %3A and a percent sign as %25. Pictograms: {}.", PICTOGRAMS.join(", ")) },
                         "font": { "type": "string", "enum": FONTS, "description": "Default sans." },
                         "size": size.clone(),
                         "align": align.clone(),
                         "bold": { "type": "boolean" },
-                        "invert": { "type": "boolean", "description": "White on a black band." } } }
+                        "invert": { "type": "boolean", "description": "White on a black band." },
+                        "beside": { "type": "boolean", "description": "On the same row as the paragraph before it, to its right: an item and its price, a pictogram and its name." },
+                        "share": { "type": "number", "minimum": 0.05, "maximum": 20, "description": "How much of the row it takes next to the others on it. Default 1: a 3 beside a 1 takes three quarters." },
+                        "decoration": { "type": "string", "enum": ["heart", "star", "oval", "box", "seal", "bubble", "tag", "ribbon", "cloud", "same"], "description": "A shape drawn round it. same puts it inside the shape of the paragraph before, so one shape goes round several." },
+                        "filled": { "type": "boolean", "description": "The shape is black with white text, instead of an outline." } } }
                 },
+                "lengthwise": { "type": "boolean", "description": "Print the paragraphs along the paper, turned 90 degrees, for long labels: 48 mm tall, as long as the text." },
+                "length_mm": { "type": "number", "minimum": 10, "maximum": 300, "description": "With lengthwise: a fixed length. The text shrinks to fit." },
                 "qr": qr.clone(),
                 "font": { "type": "string", "enum": FONTS, "description": "Default sans. Use mono for tables or code." },
                 "size": size,
@@ -137,7 +143,7 @@ fn paragraphs_arg(args: &Value) -> Result<Vec<ParagraphSpec>, String> {
         .enumerate()
         .map(|(i, p)| {
             let text = text_arg(p, "text").ok_or_else(|| format!("paragraph {} has no 'text'", i + 1))?;
-            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true" })
+            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true", beside: said(p, "beside") == "true", share: said(p, "share"), decoration: said(p, "decoration"), filled: said(p, "filled") == "true" })
         })
         .collect()
 }
@@ -182,7 +188,7 @@ pub fn job_for(tool: &str, args: &Value) -> Result<(Job, bool), String> {
         _ if required => return Err(format!("'{body_key}' is required")),
         _ => {}
     }
-    for key in ["font", "size", "align", "type", "error_correction", "look", "brightness", "contrast", "rotate", "copies", "density", "invert", "flip", "space_before_mm", "space_after_mm", "caption", "theme"] {
+    for key in ["font", "size", "align", "type", "error_correction", "look", "brightness", "contrast", "rotate", "copies", "density", "invert", "flip", "space_before_mm", "space_after_mm", "caption", "theme", "lengthwise", "length_mm"] {
         if let Some(v) = text_arg(args, key) {
             job = job.param(key, v);
         }

@@ -493,35 +493,54 @@ fn lay(font: &Font, text: &str, opts: &TextOpts, room: f32) -> (f32, Vec<Mark>) 
 /// The box of an object on its ticket: left, top, width, height.
 pub(super) type ObjectBox = (usize, usize, usize, usize);
 
+/// A place the caret can stand: its column, and the top and height of its line, in dots.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stop {
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// What [`lay_with_icons`] sets out: the height, the ink, the boxes of the objects, and a stop before
+/// each character and at the end of each line of the text.
+struct Laid {
+    tall: f32,
+    marks: Vec<Mark>,
+    boxes: Vec<ObjectBox>,
+    stops: Vec<Stop>,
+}
+
 /// Letters, pictograms and objects. A line is as tall as its tallest object. fontdue only places the glyphs of a font, so the lines are broken here,
 /// at spaces and inside a word longer than a line, with the measures fontdue uses.
-fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: &[Drawn]) -> Result<(f32, Vec<Mark>, Vec<ObjectBox>), String> {
+fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: &[Drawn]) -> Result<Laid, String> {
     let px = opts.px;
     let metrics = font.horizontal_line_metrics(px).ok_or("this typeface has no line height")?;
     let step = metrics.new_line_size.ceil() * (1.0 + opts.line_gap / px.max(1.0));
-    let mut lines: Vec<Vec<char>> = Vec::new();
+    // Each line, and whether the text itself ends it there.
+    let mut lines: Vec<(Vec<char>, bool)> = Vec::new();
     for hard in text.split('\n') {
         let (mut line, mut at) = (Vec::new(), 0.0);
         for word in hard.split_inclusive(' ') {
             let ink: f32 = word.trim_end().chars().map(|c| advance(font, c, px, objects)).sum();
             if !line.is_empty() && at + ink > room {
-                lines.push(std::mem::take(&mut line));
+                lines.push((std::mem::take(&mut line), false));
                 at = 0.0;
             }
             for c in word.chars().filter(|c| !c.is_control()) {
                 let wide = advance(font, c, px, objects);
                 if c != ' ' && !line.is_empty() && at + wide > room {
-                    lines.push(std::mem::take(&mut line));
+                    lines.push((std::mem::take(&mut line), false));
                     at = 0.0;
                 }
                 line.push(c);
                 at += wide;
             }
         }
-        lines.push(line);
+        lines.push((line, true));
     }
-    let (mut marks, mut boxes, mut top) = (Vec::new(), Vec::new(), 0.0_f32);
-    for line in &lines {
+    let (mut marks, mut boxes, mut stops, mut top) = (Vec::new(), Vec::new(), Vec::new(), 0.0_f32);
+    let mut last = Stop::default();
+    for (line, ends) in &lines {
         let tallest = line.iter().filter_map(|c| object_of(*c, objects)).map(|o| o.height + 2 * OBJECT_GAP).max().unwrap_or(0);
         let tall = step.max(tallest as f32);
         let end = line.iter().rposition(|c| *c != ' ').map_or(0, |k| k + 1);
@@ -532,8 +551,16 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: 
             Align::Right => room - wide,
         };
         let baseline = metrics.ascent.ceil() + (top + (tall - step) / 2.0).round();
-        for &c in &line[..end] {
+        for (k, &c) in line.iter().enumerate() {
             let wide = advance(font, c, px, objects);
+            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step };
+            stops.push(last);
+            last.x = (x + wide).min(room);
+            // The spaces a line ends with are not drawn, but the caret walks through them.
+            if k >= end {
+                x += wide;
+                continue;
+            }
             if let Some(o) = object_of(c, objects) {
                 let (left, y) = (x.max(0.0).round() + OBJECT_GAP as f32, (top + (tall - o.height as f32) / 2.0).round());
                 let coverage = (0..o.height).flat_map(|y| (0..o.width).map(move |x| (x, y))).map(|(x, y)| if o.get(x, y) { 255 } else { 0 }).collect();
@@ -554,9 +581,15 @@ fn lay_with_icons(font: &Font, text: &str, opts: &TextOpts, room: f32, objects: 
             }
             x += wide;
         }
+        if line.is_empty() {
+            last = Stop { x: x.min(room), y: top + (tall - step) / 2.0, h: step };
+        }
+        if *ends {
+            stops.push(last);
+        }
         top += tall;
     }
-    Ok((top, marks, boxes))
+    Ok(Laid { tall: top, marks, boxes, stops })
 }
 
 /// How wide the longest word of `text` is set, in dots, counted the way the layout does (each
@@ -594,7 +627,8 @@ pub(super) fn flow(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) 
     let font = font(opts.font)?;
     let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
     let (tall, marks, mut boxes) = if text.chars().any(|c| svg::icon_of_char(c).is_some() || object_of(c, objects).is_some()) {
-        lay_with_icons(&font, text, &opts, room, objects)?
+        let laid = lay_with_icons(&font, text, &opts, room, objects)?;
+        (laid.tall, laid.marks, laid.boxes)
     } else {
         let (tall, marks) = lay(&font, text, &opts, room);
         (tall, marks, Vec::new())
@@ -628,6 +662,26 @@ pub(super) fn flow(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) 
         }
     }
     Ok((bitmap, boxes))
+}
+
+/// Where the caret can stand in this text as [`flow`] draws it: before each character, in the order
+/// of the text, and after the last one.
+pub(super) fn stops(width: usize, text: &str, opts: TextOpts, objects: &[Drawn]) -> Result<Vec<Stop>, String> {
+    let font = font(opts.font)?;
+    let room = (width as f32 - 2.0 * opts.margin_x).max(8.0);
+    let laid = lay_with_icons(&font, text, &opts, room, objects)?;
+    let mut set = laid.stops.into_iter().map(|s| Stop { x: s.x + opts.margin_x, y: s.y + opts.margin_y, ..s });
+    let mut out = Vec::with_capacity(text.len() + 1);
+    let mut last = Stop::default();
+    // Control characters take no room, and no stop of their own in the layout.
+    for c in text.chars() {
+        if !c.is_control() || c == '\n' {
+            last = set.next().unwrap_or(last);
+        }
+        out.push(last);
+    }
+    out.push(set.next().unwrap_or(last));
+    Ok(out)
 }
 
 /// Text wrapped to the pocket roll ([`WIDTH_DOTS`]). An empty string is an error so the UI can

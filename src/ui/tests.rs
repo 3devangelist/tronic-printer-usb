@@ -178,6 +178,7 @@ fn an_unknown_font_in_a_preset_falls_back_to_sans_without_breaking_the_chooser()
         closing_line: true,
         lines: vec![],
         qr: None,
+        along: None,
     };
     // Capture the font the preset really applied, not a constant from the chooser table: this
     // must fail if apply_preset lands on Bold or Symbols instead of Sans. The sentinel is a
@@ -1510,6 +1511,7 @@ fn cards_and_card_like_surfaces_use_the_twelve_point_radius() {
         ("ui/write.rs", include_str!("write.rs")),
         ("ui/rich.rs", include_str!("rich.rs")),
         ("ui/qr.rs", include_str!("qr.rs")),
+        ("ui/desk.rs", include_str!("desk.rs")),
     ];
     for (name, src) in views {
         let production = src.split("mod tests {").next().unwrap();
@@ -1561,6 +1563,7 @@ fn no_hex_literals_are_left_in_the_views() {
         ("ui/write.rs", include_str!("write.rs")),
         ("ui/rich.rs", include_str!("rich.rs")),
         ("ui/qr.rs", include_str!("qr.rs")),
+        ("ui/desk.rs", include_str!("desk.rs")),
     ] {
         let production = src.split("mod tests {").next().unwrap();
         assert!(!production.contains(&needle), "{name}: a colour is still hard-coded in a view");

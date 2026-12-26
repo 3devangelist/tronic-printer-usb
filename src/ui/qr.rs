@@ -18,7 +18,7 @@ pub(super) fn qr_switch(s: &App) -> El {
 }
 
 /// One box of the card, with its name over it.
-fn qr_field(key: &str, title: &str, hint: &str, pick: fn(&mut QrCard) -> &mut rune::TextEdit, edit: &rune::TextEdit, wrong: bool) -> El {
+pub(super) fn qr_field(key: &str, title: &str, hint: &str, pick: fn(&mut QrCard) -> &mut rune::TextEdit, edit: &rune::TextEdit, wrong: bool) -> El {
     strip_item(
         title,
         TextInput::new(edit)

@@ -45,12 +45,18 @@ fn shown_words(words: &str) -> El {
 /// The keys of a line's box: Up and Down go to the line above and below (with Shift they pick more
 /// lines), and Backspace in an empty line takes it out, as in any editor. Copy and paste go through
 /// here so that pictograms survive them and a pasted list becomes lines.
-fn line_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+pub(super) fn line_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(e.mods.shift || e.mods.alt || e.mods.ctrl || e.mods.cmd);
     let last = s.lines.len().saturating_sub(1);
     let only_shift = e.mods.shift && !(e.mods.alt || e.mods.ctrl || e.mods.cmd);
     if e.is_command('v') {
-        tx.read_clipboard(|s: &mut App, content: &rune::ClipboardContent, _: &mut Tx| s.paste_lines(content.text()));
+        tx.read_clipboard(|s: &mut App, content: &rune::ClipboardContent, _: &mut Tx| {
+            // Only a picture was copied: on the new sheet it goes in the text too.
+            match content.image().filter(|_| s.on_desk() && content.text().is_empty()) {
+                Some(image) => s.paste_picture(image.png()),
+                None => s.paste_lines(content.text()),
+            }
+        });
         return true;
     }
     if let Some(line) = s.lines.get_mut(s.line_at).filter(|_| e.is_command('c') || e.is_command('x')) {

@@ -177,7 +177,7 @@ impl std::fmt::Display for JobKind {
 /// rewrite the job type on the way to the app, the others would change the print behind the
 /// caller's back. `font` is not here: the banner theme reads it as one of its own fields, and a
 /// typeface cannot change what kind of job this is.
-const RESERVED: [&str; 8] = ["kind", "body", "theme", "size", "align", "invert", "copies", "density"];
+const RESERVED: [&str; 10] = ["kind", "body", "theme", "size", "align", "invert", "copies", "density", "lengthwise", "length_mm"];
 
 /// The settings of the paragraphs and of the joined QR code start with these. A theme never sees them.
 const PARAGRAPH_PREFIX: &str = "para.";
@@ -203,6 +203,14 @@ pub struct ParagraphSpec {
     pub bold: bool,
     /// White on a black band.
     pub invert: bool,
+    /// Beside the paragraph before it, on the same row, instead of under it.
+    pub beside: bool,
+    /// How much of its row it takes, next to the others on that row; 1 when not said.
+    pub share: String,
+    /// The shape drawn round it, or "same" to be inside the one of the paragraph before.
+    pub decoration: String,
+    /// The shape is black, with the text in white.
+    pub filled: bool,
 }
 
 /// A QR code to join to the ticket, as the caller wrote it. An empty string means "not said".
@@ -328,6 +336,10 @@ impl Job {
             .text_setting(format!("{at}align"), &p.align)
             .flag_setting(format!("{at}bold"), p.bold)
             .flag_setting(format!("{at}invert"), p.invert)
+            .flag_setting(format!("{at}beside"), p.beside)
+            .text_setting(format!("{at}share"), &p.share)
+            .text_setting(format!("{at}decoration"), &p.decoration)
+            .flag_setting(format!("{at}filled"), p.filled)
     }
 
     /// The paragraphs, in order; none for a job whose text is its body.
@@ -342,9 +354,24 @@ impl Job {
                     align: self.text_of(&key("align")),
                     bold: self.flag(&key("bold")),
                     invert: self.flag(&key("invert")),
+                    beside: self.flag(&key("beside")),
+                    share: self.text_of(&key("share")),
+                    decoration: self.text_of(&key("decoration")),
+                    filled: self.flag(&key("filled")),
                 }
             })
             .collect()
+    }
+
+    /// Set along the paper instead of across it: `Some(None)` as long as its text, `Some(Some(mm))`
+    /// a fixed length.
+    pub fn lengthwise(&self) -> Result<Option<Option<u16>>, String> {
+        if !self.flag("lengthwise") {
+            return Ok(None);
+        }
+        let Some(said) = self.get("length_mm") else { return Ok(Some(None)) };
+        let mm = said.parse::<f32>().ok().filter(|mm| (10.0..=300.0).contains(mm)).ok_or("'length_mm' goes from 10 to 300")?;
+        Ok(Some(Some(mm.round() as u16)))
     }
 
     /// Join a QR code to the ticket. (A job that only prints a code is the `code` kind.)
@@ -485,7 +512,7 @@ mod tests {
     #[test]
     fn paragraphs_and_a_code_survive_the_trip() {
         let list = vec![
-            ParagraphSpec { text: "HELLO\nWORLD".into(), font: "impact".into(), size: "24".into(), align: "center".into(), bold: false, invert: true },
+            ParagraphSpec { text: "HELLO\nWORLD".into(), font: "impact".into(), size: "24".into(), align: "center".into(), invert: true, beside: true, share: "2.5".into(), decoration: "heart".into(), filled: true, ..ParagraphSpec::default() },
             ParagraphSpec::default(),
             ParagraphSpec { text: r"C:\new = \\nas\n".into(), bold: true, ..ParagraphSpec::default() },
         ];

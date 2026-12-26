@@ -1,6 +1,7 @@
 //! The window: a top bar, the stage (the printer and its ticket), and the gallery — a panel of
 //! themes when it is open, a slim rail of modes down the left edge when it is shut.
 
+mod desk;
 mod ghost;
 mod qr;
 mod rich;
@@ -2206,9 +2207,10 @@ fn hold_ring(size: f32, width: f32, done: f32) -> Shape {
 
 /// How to switch the printer on, over the front of its case: a hand holding the button, a ring that
 /// fills round it, and "3 s" with the seconds counted. `None` as soon as the printer is there. Only
-/// the front of the case is covered, never the ticket, and no press is taken. `turned` keeps the
-/// words upright on a case that lies on its side.
-fn coach_layer(s: &App, k: f32, turned: bool) -> Option<El> {
+/// the front of the case is covered, never the ticket, and no press is taken. `turn` keeps the words
+/// upright on a case that lies on its side.
+fn coach_layer(s: &App, k: f32, turn: f32) -> Option<El> {
+    let turned = turn != 0.0;
     const RING: f32 = 88.0;
     const RING_W: f32 = 7.0;
     const CHIP: (f32, f32) = (136.0, 34.0);
@@ -2256,7 +2258,7 @@ fn coach_layer(s: &App, k: f32, turned: bool) -> Option<El> {
             .child(text(format!("{:.0} s", crate::app::coach::HOLD)).key("coach-seconds").font(rune::TextStyle::new(20.0, 700.0)).color(ink()))
             .child(counted);
         if turned {
-            chip = chip.rotate(std::f32::consts::FRAC_PI_2);
+            chip = chip.rotate(turn);
         }
         layer = layer.child(chip);
     }
@@ -2604,7 +2606,7 @@ fn paper(s: &App, drop_h: Option<f32>, stage_w: Option<f32>, gaze: (f32, f32), t
         if online {
             pocket = pocket.child(at_machine(if k < 0.999 { col() } else { printer_fx(s, armed) }, k));
         }
-        if let Some(coach) = coach_layer(s, k, turned) {
+        if let Some(coach) = coach_layer(s, k, if turned { std::f32::consts::FRAC_PI_2 } else { 0.0 }) {
             pocket = pocket.child(coach);
         }
         if turned {
@@ -2778,6 +2780,9 @@ fn drag_ghost(s: &App) -> Option<El> {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    if !s.classic {
+        return desk::view(s, cx);
+    }
     // The height the printer and its ticket actually get: the drop zone (`stage`), not the stage
     // frame, which also holds the write bar and the gaps. In coarse 8 pt steps: a few points more
     // or less do not rebuild the view.

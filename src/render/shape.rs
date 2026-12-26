@@ -31,6 +31,7 @@ pub struct Deco {
 
 pub const MIN_THICK: u8 = 1;
 pub const MAX_THICK: u8 = 12;
+pub const USUAL_THICK: u8 = 4;
 
 /// The room a shape keeps between its box and its text: a part of its width or height, and dots.
 #[derive(Clone, Copy)]

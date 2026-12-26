@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use rune::{AppSpec, ImageCache, KeyEvent, Tx, Waker};
 
+use crate::app::desk::{Panel, Template};
 use crate::app::{App, RightSection};
 
 const TITLE: &str = app::APP_NAME;
@@ -172,6 +173,10 @@ fn setup(s: &mut App, waker: Waker) {
     if let Some(id) = arg_after("--palette").and_then(|v| style::PaletteId::from_id(&v)) {
         s.palette = id;
         style::set_palette(id);
+    }
+    if !s.classic {
+        // The caret is on the paper from the start: the first thing to do is write.
+        s.pick_line(0);
     }
     profile("palette", t);
     t = Instant::now();
@@ -344,6 +349,47 @@ fn scene_icon(s: &mut App) {
         p.px = render::rich::points_to_dots(22.0);
         p.align = render::Align::Center;
     });
+}
+
+/// The new window on a ready-made label, with the printer there.
+fn sample(s: &mut App, template: Template) {
+    scene_online(s);
+    s.use_template(template);
+    s.refresh();
+}
+
+/// A receipt: lines divided into an item and its price.
+fn scene_divided(s: &mut App) {
+    sample(s, Template::Receipt);
+    s.place_caret(4, 99);
+}
+
+/// A heart round two lines, both picked.
+fn scene_decoration(s: &mut App) {
+    sample(s, Template::Gift);
+    s.pick_line(0);
+    s.press_line(1, true, false);
+}
+
+/// A jar label along the paper.
+fn scene_lengthwise(s: &mut App) {
+    sample(s, Template::Spice);
+}
+
+fn scene_templates(s: &mut App) {
+    scene_online(s);
+    s.open_gallery();
+}
+
+/// A code in the text, with its panel open.
+fn scene_code(s: &mut App) {
+    sample(s, Template::Blank);
+    s.lines[0].write("Box 12");
+    s.break_line();
+    s.qr.data = rune::TextEdit::new("https://example.com/box/12");
+    s.put_qr();
+    s.refresh();
+    s.toggle_panel(Panel::Qr);
 }
 
 fn scene_theme(s: &mut App) {
@@ -608,12 +654,12 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
-        min_size: Some((1140.0, 640.0)),
+        scenes: &[("text", scene_text), ("divided", scene_divided), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        min_size: Some((800.0, 560.0)),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new(TITLE, (1180.0, 940.0), App::default, ui::view)
+        ..AppSpec::new(TITLE, (1180.0, 820.0), App::default, ui::view)
     };
     // The compositor draws the frame, adding GPU effects at the view's effect slots.
     rune::App::new(spec).compositor(fx::Gfx::default()).run();

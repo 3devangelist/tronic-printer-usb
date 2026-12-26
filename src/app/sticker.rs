@@ -5,11 +5,12 @@ use rune::TextEdit;
 
 use super::App;
 use crate::render::attach::{self, QrAttach, QrData, QrPlace, QrSize, WifiSecurity};
-use crate::render::rich::{self, Paragraph};
+use crate::render::rich::{self, Paragraph, Spot};
+use crate::render::shape::{Deco, Shape};
 use crate::render::svg::{self, Piece};
 use crate::render::{Align, Fields, FontChoice, Region, TextOpts, Theme, themed_mapped};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
-use crate::settings::{PresetLine, PresetQr};
+use crate::settings::{PresetLine, PresetPart, PresetQr};
 
 /// How the letters of a line look: what the type controls of the window show and change.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +57,12 @@ pub struct Line {
     pub pen: Pen,
     /// The type controls change this line. The line being typed always is.
     pub picked: bool,
+    /// Beside the line before it, as another part of the same row.
+    pub beside: bool,
+    /// How much of its row it takes, next to the other parts.
+    pub share: f32,
+    /// The decoration round it, and round the others with the same number.
+    pub deco: Option<Deco>,
 }
 
 /// What stands for a pictogram in a line's box: the window draws the picture before it.
@@ -67,7 +74,7 @@ impl Line {
         let mut text = TextEdit::new("");
         write_words(&mut text, words);
         text.clear_history();
-        Line { text, pen, picked: false }
+        Line { text, pen, picked: false, beside: false, share: 1.0, deco: None }
     }
 
     /// What is written, with pictograms by name.
@@ -84,7 +91,17 @@ impl Line {
         self.words_in(a, b)
     }
 
-    fn words_in(&self, start: usize, end: usize) -> String {
+    /// An empty line that looks the same and has the same place in its row.
+    pub fn like(&self) -> Line {
+        Line { text: TextEdit::new(""), pen: self.pen, picked: false, beside: self.beside, share: self.share, deco: self.deco }
+    }
+
+    /// Type words at the caret, with pictograms by name.
+    pub fn write(&mut self, words: &str) {
+        write_words(&mut self.text, words);
+    }
+
+    pub fn words_in(&self, start: usize, end: usize) -> String {
         let all = &self.text.text;
         let mut pills: Vec<_> = self.text.pills().filter(|(r, _)| r.start >= start && r.end <= end).collect();
         pills.sort_by_key(|(r, _)| r.start);
@@ -98,8 +115,8 @@ impl Line {
         out
     }
 
-    fn paragraph(&self) -> Paragraph {
-        paragraph(self.words(), self.pen)
+    pub fn paragraph(&self) -> Paragraph {
+        Paragraph { beside: self.beside, share: self.share, deco: self.deco, ..paragraph(self.words(), self.pen) }
     }
 }
 
@@ -199,6 +216,17 @@ impl QrCard {
         edit.display().0.trim().is_empty()
     }
 
+    /// A card that says this.
+    pub fn saying(data: &str) -> QrCard {
+        let kind = if data.contains("://") { QrKind::Link } else { QrKind::Text };
+        QrCard { kind, data: TextEdit::new(data), ..QrCard::default() }
+    }
+
+    /// What the code holds, or what is missing.
+    pub fn encoded(&self) -> Result<String, String> {
+        self.data().encode()
+    }
+
     fn data(&self) -> QrData {
         let data = self.data.display().0.to_string();
         match self.kind {
@@ -284,6 +312,11 @@ impl App {
             self.line_at = 0;
             self.lines[0].picked = true;
         }
+        self.follow_lines();
+    }
+
+    /// The sheet's text says what the lines say.
+    pub(super) fn follow_lines(&mut self) {
         let words = self.lines_text();
         if self.text.display().0 != words {
             self.text = TextEdit::new(&words);
@@ -291,7 +324,7 @@ impl App {
         self.lines_seen = words;
     }
 
-    fn paragraphs(&self) -> Vec<Paragraph> {
+    pub(super) fn paragraphs(&self) -> Vec<Paragraph> {
         if self.text_leads() {
             let pen = Pen::of(&self.text_opts);
             split_lines(&self.text.display().0).into_iter().map(|l| paragraph(l, pen)).collect()
@@ -329,7 +362,7 @@ impl App {
         }
     }
 
-    fn pick_range(&mut self, first: usize, last: usize) {
+    pub(super) fn pick_range(&mut self, first: usize, last: usize) {
         for (i, line) in self.lines.iter_mut().enumerate() {
             line.picked = (first..=last).contains(&i);
         }
@@ -466,7 +499,11 @@ impl App {
             return;
         }
         let at = self.line_at.min(self.lines.len() - 1);
-        self.lines.remove(at);
+        let gone = self.lines.remove(at);
+        // The part after it starts the row now.
+        if let Some(next) = self.lines.get_mut(at).filter(|_| !gone.beside) {
+            next.beside = false;
+        }
         self.pick_line(at.saturating_sub(1));
     }
 
@@ -500,6 +537,11 @@ impl App {
                 bold: l.pen.bold,
                 align: l.pen.align.id().into(),
                 invert: l.pen.invert,
+                part: (l.beside || l.share != 1.0 || l.deco.is_some()).then(|| PresetPart {
+                    beside: l.beside,
+                    share: l.share.to_bits(),
+                    deco: l.deco.map(|d| (d.id, d.shape.id().to_string(), d.filled, d.thick)),
+                }),
             })
             .collect()
     }
@@ -516,12 +558,19 @@ impl App {
                     align: Align::by_id(&p.align).unwrap_or(Align::Left),
                     invert: p.invert,
                 };
-                Line::new(&p.text, pen)
+                let part = p.part.clone().unwrap_or(PresetPart { share: 1.0_f32.to_bits(), ..PresetPart::default() });
+                Line {
+                    beside: part.beside,
+                    share: Some(f32::from_bits(part.share)).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0),
+                    deco: part.deco.and_then(|(id, shape, filled, thick)| Some(Deco { id, shape: Shape::by_id(&shape)?, filled, thick })),
+                    ..Line::new(&p.text, pen)
+                }
             })
             .collect();
         self.line_at = 0;
         if let Some(first) = self.lines.first_mut() {
             first.picked = true;
+            first.beside = false;
             self.lines_seen = self.lines_text();
             self.text = TextEdit::new(&self.lines_seen);
         }
@@ -594,22 +643,23 @@ impl App {
         }
     }
 
+    /// The lines of the plain sheet as parts that can be pressed.
+    pub(super) fn line_regions(&self, spots: &[Spot], height: usize) -> Vec<Region> {
+        if spots.is_empty() {
+            // A code alone: there is no line to press yet, so the whole sheet is the place to write.
+            return vec![Region { key: format!("{LINE_KEY}{}", self.line_at), x0: 0, x1: WIDTH_DOTS, y0: 0, y1: height }];
+        }
+        let region = |(i, (x, y, _)): (usize, &Spot)| Region { key: format!("{LINE_KEY}{i}"), x0: x.start, x1: x.end, y0: y.start, y1: y.end };
+        spots.iter().enumerate().map(region).collect()
+    }
+
     /// The Text tab's ticket: the words in their theme, or the lines of the plain sheet, with the code joined to
     /// them, and the parts that can be written on. The preview and the print both come from here.
     pub(super) fn draw_ticket(&self, fields: &Fields, qr: Option<&QrAttach>) -> Result<(Bitmap, Vec<Region>), String> {
         if self.styles_lines() {
-            let (out, spots) = rich::paragraphs_with_qr_mapped(&self.paragraphs(), qr)?;
-            if spots.is_empty() {
-                // A code alone: there is no line to press yet, so the whole sheet is the place to write.
-                let all = Region { key: format!("{LINE_KEY}{}", self.line_at), x0: 0, x1: WIDTH_DOTS, y0: 0, y1: out.bitmap.height };
-                return Ok((out.bitmap, vec![all]));
-            }
-            let regions = spots
-                .into_iter()
-                .enumerate()
-                .map(|(i, (x, y))| Region { key: format!("{LINE_KEY}{i}"), x0: x.start, x1: x.end, y0: y.start, y1: y.end })
-                .collect();
-            return Ok((out.bitmap, regions));
+            let (bitmap, spots) = self.draw_lines(qr)?;
+            let regions = self.line_regions(&spots, bitmap.height);
+            return Ok((bitmap, regions));
         }
         let body = self.text.display().0;
         let Some(qr) = qr else { return themed_mapped(self.theme, &body, fields, self.text_opts) };

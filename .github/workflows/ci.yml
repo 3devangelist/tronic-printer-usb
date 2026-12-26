@@ -123,12 +123,17 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force snaps | Out-Null
           $exe = (Resolve-Path target\release\tronic-printer.exe).Path
-          foreach ($scene in 'text', 'icon', 'label-lines', 'label-qr', 'online', 'waiting', 'waiting-cable', 'waiting-asleep', 'error', 'printing', 'qr', 'image', 'theme', 'terminal', 'app-settings') {
-            $png = Join-Path $PWD "snaps\$scene.png"
+          $scenes = 'text', 'icon', 'label-lines', 'divided', 'decoration', 'lengthwise', 'templates', 'code', 'waiting', 'error', 'printing', 'theme', 'write-flight', 'image'
+          # The same window on a small screen.
+          $scenes += 'divided', 'decoration', 'lengthwise', 'templates', 'code', 'waiting', 'theme' | ForEach-Object { "small-$_" }
+          foreach ($name in $scenes) {
+            $scene = $name -replace '^small-', ''
+            $size = if ($name -like 'small-*') { '868x629' } else { '1180x820' }
+            $png = Join-Path $PWD "snaps\$name.png"
             # The app is a window program: PowerShell would not wait for it on its own.
-            $p = Start-Process $exe -ArgumentList '--snap', "`"$png`"", '--scene', $scene -PassThru -RedirectStandardError "snaps\$scene.log"
-            if (-not $p.WaitForExit(60000)) { $p.Kill(); "${scene}: stopped after 60 s"; continue }
-            if (Test-Path $png) { "${scene}: ok" } else { "${scene}: no picture (exit $($p.ExitCode))"; Get-Content "snaps\$scene.log" -Tail 15 }
+            $p = Start-Process $exe -ArgumentList '--snap', "`"$png`"", '--scene', $scene, '--size', $size -PassThru -RedirectStandardError "snaps\$name.log"
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); "${name}: stopped after 60 s"; continue }
+            if (Test-Path $png) { "${name}: ok" } else { "${name}: no picture (exit $($p.ExitCode))"; Get-Content "snaps\$name.log" -Tail 15 }
           }
           if (-not (Get-ChildItem snaps -Filter *.png)) { throw 'No snapshot could be drawn' }
 
@@ -212,7 +217,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends desktop-file-utils
           desktop-file-validate "$RUNNER_TEMP/data/applications/tronic-printer-usb.desktop"
           mkdir -p "$GITHUB_WORKSPACE/snaps"
-          for scene in icon waiting; do
+          for scene in divided lengthwise waiting; do
             timeout 90 ./tronic-printer --snap "$GITHUB_WORKSPACE/snaps/linux-$scene.png" --scene $scene
           done
 

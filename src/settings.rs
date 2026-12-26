@@ -283,6 +283,18 @@ pub struct PresetLine {
     /// `left`, `center` or `right`.
     pub align: String,
     pub invert: bool,
+    /// `None` for a line on its own, undecorated, as every line was at first.
+    pub part: Option<PresetPart>,
+}
+
+/// How a line shares its row, and the decoration round it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresetPart {
+    pub beside: bool,
+    /// As `f32::to_bits()`.
+    pub share: u32,
+    /// The number of its decoration, its shape, filled or not, and its thickness.
+    pub deco: Option<(u32, String, bool, u8)>,
 }
 
 /// The QR code joined to a saved ticket. The names are the ones a job uses (`jobspec::QrSpec`).
@@ -340,6 +352,8 @@ pub struct TicketPreset {
     pub lines: Vec<PresetLine>,
     /// The QR code joined to the ticket; `None` in presets saved before there was one.
     pub qr: Option<PresetQr>,
+    /// Set along the paper: 0 for as long as its text, or its length in millimetres.
+    pub along: Option<u16>,
 }
 
 impl TicketPreset {
@@ -367,6 +381,7 @@ impl TicketPreset {
             form_shuffle: 0,
             closing_line: true,
             lines: Vec::new(),
+            along: None,
             qr: None,
         }
     }
@@ -510,9 +525,21 @@ pub fn parse_presets(text: &str) -> Vec<TicketPreset> {
                 (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
             {
                 if let Ok(px) = px.parse() {
-                    p.lines.push(PresetLine { text: unescape(text), font: font.into(), px, bold: bold == "on", align: align.into(), invert: invert == "on" });
+                    p.lines.push(PresetLine { text: unescape(text), font: font.into(), px, bold: bold == "on", align: align.into(), invert: invert == "on", part: None });
                 }
             }
+        } else if let (Some(v), Some(l)) = (line.strip_prefix("part="), p.lines.last_mut()) {
+            // It says more about the line written just before it.
+            let parts: Vec<&str> = v.split(',').collect();
+            if let [beside, share, deco @ ..] = &parts[..] {
+                let deco = match deco {
+                    [id, shape, filled, thick] => id.parse().ok().zip(thick.parse().ok()).map(|(id, thick)| (id, shape.to_string(), *filled == "on", thick)),
+                    _ => None,
+                };
+                l.part = share.parse().ok().map(|share| PresetPart { beside: *beside == "on", share, deco });
+            }
+        } else if let Some(v) = line.strip_prefix("along=") {
+            p.along = v.parse().ok();
         } else if let Some(v) = line.strip_prefix("qr=") {
             // The look on one line, then a line for each thing written in the card.
             let mut parts = v.split(',').map(str::to_string);
@@ -572,6 +599,13 @@ pub fn render_presets(presets: &[TicketPreset]) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         for l in &p.lines {
             out.push_str(&format!("line={},{},{},{},{},{}\n", l.font, l.px, on(l.bold), l.align, on(l.invert), escape(&l.text)));
+            if let Some(part) = &l.part {
+                let deco = part.deco.as_ref().map(|(id, shape, filled, thick)| format!(",{id},{shape},{},{thick}", on(*filled))).unwrap_or_default();
+                out.push_str(&format!("part={},{}{deco}\n", on(part.beside), part.share));
+            }
+        }
+        if let Some(mm) = p.along {
+            out.push_str(&format!("along={mm}\n"));
         }
         if let Some(qr) = &p.qr {
             out.push_str(&format!("qr={},{},{},{},{},{}\n", qr.kind, qr.place, qr.size, qr.align, qr.security, on(qr.hidden)));
@@ -792,9 +826,10 @@ mod tests {
             form_shuffle: 42,
             closing_line: false,
             lines: vec![
-                PresetLine { text: "HELLO, WORLD".into(), font: "impact".into(), px: 72.0_f32.to_bits(), bold: true, align: "center".into(), invert: true },
-                PresetLine { text: String::new(), font: "sans".into(), px: 32.0_f32.to_bits(), bold: false, align: "left".into(), invert: false },
+                PresetLine { text: "HELLO, WORLD".into(), font: "impact".into(), px: 72.0_f32.to_bits(), bold: true, align: "center".into(), invert: true, part: Some(PresetPart { beside: false, share: 2.5_f32.to_bits(), deco: Some((3, "heart".into(), true, 4)) }) },
+                PresetLine { text: String::new(), font: "sans".into(), px: 32.0_f32.to_bits(), bold: false, align: "left".into(), invert: false, part: Some(PresetPart { beside: true, share: 1.0_f32.to_bits(), deco: None }) },
             ],
+            along: Some(60),
             qr: Some(PresetQr {
                 kind: "wifi".into(),
                 ssid: "Casa = 5G, rés-do-chão".into(),
@@ -834,7 +869,7 @@ mod tests {
 
     #[test]
     fn a_preset_without_lines_or_a_code_is_written_as_before() {
-        let p = TicketPreset { lines: Vec::new(), qr: None, ..sample_preset("antigo") };
+        let p = TicketPreset { lines: Vec::new(), qr: None, along: None, ..sample_preset("antigo") };
         let text = render_presets(&[p.clone()]);
         assert!(!text.lines().any(|l| l.starts_with("line=")), "no line of its own");
         assert!(!text.lines().any(|l| l.starts_with("qr")), "no code");

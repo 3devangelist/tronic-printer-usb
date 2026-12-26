@@ -8,9 +8,10 @@ use std::ops::Range;
 use super::attach::{self, Attached, QrAttach};
 use super::draw;
 use super::inline::Drawn;
-use super::shape::{self, Deco, Fit};
+use super::shape::{self, Deco, Fit, Shape};
 use super::svg;
 use super::text::{self, Align, FontChoice, ObjectBox, TextOpts};
+pub use super::text::Stop;
 use crate::jobspec::ParagraphSpec;
 use crate::protocol::{Bitmap, WIDTH_DOTS};
 
@@ -27,7 +28,7 @@ const MARGIN_X: f32 = 8.0;
 const BAND_PAD: usize = 8;
 
 /// The paper is as long as it takes: only a label set along it has to fit in its width.
-const NO_LIMIT: usize = 1200;
+pub const NO_LIMIT: usize = 1200;
 
 /// Points to the dots [`TextOpts::px`] counts in, kept between the limits.
 pub fn points_to_dots(points: f32) -> f32 {
@@ -103,7 +104,30 @@ impl Paragraph {
         if !spec.align.trim().is_empty() {
             p.align = Align::by_id(&spec.align).ok_or_else(|| format!("unknown align '{}' (use left, center or right)", spec.align.trim()))?;
         }
+        p.beside = spec.beside;
+        if !spec.share.trim().is_empty() {
+            p.share = spec.share.trim().parse().ok().filter(|s: &f32| (0.05..=20.0).contains(s)).ok_or("'share' is a number from 0.05 to 20")?;
+        }
         Ok(p)
+    }
+
+    /// The paragraphs a job asks for. A decoration called "same" goes on with the one before it.
+    pub fn list_from_specs(specs: &[ParagraphSpec]) -> Result<Vec<Paragraph>, String> {
+        let mut list: Vec<Paragraph> = Vec::with_capacity(specs.len());
+        for (i, spec) in specs.iter().enumerate() {
+            let at = |e: String| format!("paragraph {}: {e}", i + 1);
+            let mut p = Paragraph::from_spec(spec).map_err(at)?;
+            p.deco = match spec.decoration.trim() {
+                "" => None,
+                "same" => Some(list.last().and_then(|p| p.deco).ok_or_else(|| at("there is no decoration before it to go on with".into()))?),
+                name => {
+                    let shape = Shape::by_id(name).ok_or_else(|| at(format!("unknown decoration '{name}' (use {}, or same)", Shape::ALL.map(Shape::id).join(", "))))?;
+                    Some(Deco { id: i as u32 + 1, shape, filled: spec.filled, thick: shape::USUAL_THICK })
+                }
+            };
+            list.push(p);
+        }
+        Ok(list)
     }
 
     /// The size, weight and strikes of the letters.
@@ -124,17 +148,25 @@ impl Paragraph {
         Ok((words, objects.iter().map(|o| o.draw(room, tall)).collect::<Result<_, _>>()?))
     }
 
-    /// Black on white, no room above or below, and the boxes of the codes and pictures in it.
-    fn ink(&self, width: usize, tall: usize) -> Result<(Bitmap, Vec<ObjectBox>), String> {
+    /// Black on white, no room above or below, the boxes of the codes and pictures in it, and where
+    /// the caret can stand.
+    fn ink(&self, width: usize, tall: usize) -> Result<(Bitmap, Vec<ObjectBox>, Vec<Stop>), String> {
         let (asked, font, strikes) = self.face();
         if self.text.trim().is_empty() {
-            return Ok((Bitmap::blank_at(width, (asked * 1.2) as usize), Vec::new()));
+            let x = match self.align {
+                Align::Left => MARGIN_X,
+                Align::Center => width as f32 / 2.0,
+                Align::Right => width as f32 - MARGIN_X,
+            };
+            let stops = vec![Stop { x, y: 0.0, h: asked * 1.2 }; self.text.chars().count() + 1];
+            return Ok((Bitmap::blank_at(width, (asked * 1.2) as usize), Vec::new(), stops));
         }
         // Pictograms are characters of the line: same size, same alignment, same band.
         let (words, objects) = self.words(width.saturating_sub(2 * (MARGIN_X as usize + text::OBJECT_GAP)), tall)?;
         let px = fit_words(&words, font, asked, width as f32 - 2.0 * MARGIN_X, &objects)?;
         let opts = TextOpts { px, font, align: self.align, margin_x: MARGIN_X, margin_y: 0.0, ..TextOpts::default() };
         let (once, boxes) = text::flow(width, &words, opts, &objects)?;
+        let stops = text::stops(width, &words, opts, &objects)?;
         let mut out = once.clone();
         for dx in 1..=strikes {
             draw::or_at(&mut out, &once, dx as i32, 0);
@@ -143,7 +175,7 @@ impl Paragraph {
         for &(x, y, w, h) in boxes.iter().filter(|_| strikes > 0) {
             copy_box(&mut out, &once, (x, y, w, h), 0, 0);
         }
-        Ok((out, boxes))
+        Ok((out, boxes, stops))
     }
 
     /// The width it takes when no line has to wrap.
@@ -199,11 +231,14 @@ fn negative(b: &Bitmap) -> Bitmap {
 /// without a seam, so several inverted ones make a single black band.
 #[cfg(test)]
 pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
+    if all_blank(list) {
+        return Err("nothing to print".into());
+    }
     Ok(paragraphs_mapped(width, list, NO_LIMIT)?.0)
 }
 
-/// Where a paragraph landed: its columns and its rows.
-pub type Spot = (Range<usize>, Range<usize>);
+/// Where a paragraph landed: its columns, its rows, and where the caret can stand in it.
+pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>);
 
 /// The rows of a list: the paragraphs that stand side by side.
 pub fn rows_of(list: &[Paragraph]) -> Vec<Range<usize>> {
@@ -242,9 +277,6 @@ struct Group {
 /// The paragraphs set in `width` dots, and where each one landed, so that a press on the paper finds
 /// the paragraph under it.
 fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(Bitmap, Vec<Spot>), String> {
-    if list.iter().all(|p| p.text.trim().is_empty()) {
-        return Err("nothing to print".into());
-    }
     if list.len() > MAX_PARAGRAPHS {
         return Err(format!("{} paragraphs are too many for one ticket (at most {MAX_PARAGRAPHS})", list.len()));
     }
@@ -336,10 +368,12 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     let spots: Vec<Spot> = (0..list.len())
         .map(|i| {
             let r = row_at(i);
-            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r])
+            let (dx, dy) = (text_cells[i].0 as f32, (tops[r] + above[r] + (content[r] - inks[i].0.height) / 2) as f32);
+            let stops = inks[i].2.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, h: s.h }).collect();
+            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops)
         })
         .collect();
-    for (i, (x, y)) in spots.iter().enumerate() {
+    for (i, (x, y, _)) in spots.iter().enumerate() {
         if list[i].invert && inside[i].is_none() && !x.is_empty() && !y.is_empty() {
             draw::fill_rect(&mut out, x.start, y.start, x.end - 1, y.end - 1);
         }
@@ -349,7 +383,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         let y = tops[r] + above[r] - fit.above;
         draw::or_at(&mut out, &shape::draw(g.deco.shape, fit.w, fit.h, g.deco.filled, g.deco.thick)?, *x as i32, y as i32);
     }
-    for (i, (ink, boxes)) in inks.iter().enumerate() {
+    for (i, (ink, boxes, _)) in inks.iter().enumerate() {
         let r = row_at(i);
         let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.filled);
         let (dx, dy) = (text_cells[i].0, tops[r] + above[r] + (content[r] - ink.height) / 2);
@@ -363,6 +397,23 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         }
     }
     Ok((out, spots))
+}
+
+/// Nothing is written in any of them.
+fn all_blank(list: &[Paragraph]) -> bool {
+    list.iter().all(|p| p.text.trim().is_empty())
+}
+
+/// The paragraphs across the paper, as the window shows them while they are written: blank ones have
+/// their place too.
+pub fn sheet(list: &[Paragraph]) -> Result<(Bitmap, Vec<Spot>), String> {
+    paragraphs_mapped(WIDTH_DOTS, list, NO_LIMIT)
+}
+
+/// The spots moved by `dx`, `dy`.
+fn moved(spots: Vec<Spot>, dx: usize, dy: usize) -> Vec<Spot> {
+    let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, h: s.h };
+    spots.into_iter().map(|(x, y, stops)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect())).collect()
 }
 
 /// White rows between a decoration and what is above and below it.
@@ -388,7 +439,7 @@ pub fn along(list: &[Paragraph], length: Option<usize>) -> Result<(Bitmap, Vec<S
         if drawn.height <= WIDTH_DOTS {
             let top = (WIDTH_DOTS - drawn.height) / 2;
             let out = draw::pad(&drawn, top, WIDTH_DOTS - drawn.height - top);
-            return Ok((out, spots.into_iter().map(|(x, y)| (x, y.start + top..y.end + top)).collect()));
+            return Ok((out, moved(spots, 0, top)));
         }
         scale *= 0.93;
         if scale < 0.2 {
@@ -425,15 +476,17 @@ pub fn paragraphs_with_qr(list: &[Paragraph], qr: Option<&QrAttach>) -> Result<A
 /// rows. There are none when there is no text at all.
 pub fn paragraphs_with_qr_mapped(list: &[Paragraph], qr: Option<&QrAttach>) -> Result<(Attached, Vec<Spot>), String> {
     let width = attach::content_width(qr)?;
-    let blank = list.iter().all(|p| p.text.trim().is_empty());
+    let blank = all_blank(list);
+    if blank && qr.is_none() {
+        return Err("nothing to print".into());
+    }
     let (content, spots) = if blank && qr.is_some() { (Bitmap::blank_at(width, 0), Vec::new()) } else { paragraphs_mapped(width, list, NO_LIMIT)? };
     let out = match qr {
         Some(qr) => attach::attach_qr(&content, qr)?,
         None => Attached { bitmap: content, content: (0, 0), qr: None },
     };
     let (dx, dy) = out.content;
-    let spots = spots.into_iter().map(|(x, y)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy)).collect();
-    Ok((out, spots))
+    Ok((out, moved(spots, dx, dy)))
 }
 
 #[cfg(test)]
@@ -611,7 +664,7 @@ mod tests {
         let light = paragraphs(WIDTH_DOTS, std::slice::from_ref(&p)).unwrap();
         assert!(light.height >= crate::render::inline::MIN_QR_DOTS);
         let dark = paragraphs(WIDTH_DOTS, &[Paragraph { invert: true, ..p.clone() }]).unwrap();
-        let (_, boxes) = p.ink(WIDTH_DOTS, NO_LIMIT).unwrap();
+        let (_, boxes, _) = p.ink(WIDTH_DOTS, NO_LIMIT).unwrap();
         let (x, y, w, h) = boxes[0];
         let y = y + BAND_PAD;
         assert!((y..y + h).all(|j| (x..x + w).all(|i| light.get(i, j) == dark.get(i, j))), "the same code on the band");
@@ -644,6 +697,25 @@ mod tests {
         let mut two = list(heart(1, false));
         two[2].deco = heart(2, false);
         assert!(paragraphs(WIDTH_DOTS, &two).unwrap().height > line.height);
+    }
+
+    #[test]
+    fn the_caret_has_a_place_before_and_after_every_character() {
+        let list = [Paragraph { align: Align::Center, ..Paragraph::new("Ol\u{e1} :heart-fill: mundo ") }, Paragraph { align: Align::Right, ..part("", 1.0) }];
+        let (b, spots) = sheet(&list).unwrap();
+        let stops = &spots[0].2;
+        assert_eq!(stops.len(), "Ol\u{e1} x mundo ".chars().count() + 1, "a pictogram is one character");
+        assert!(stops.windows(2).all(|w| w[0].x < w[1].x || w[0].y < w[1].y), "they go forward: {stops:?}");
+        let (x0, _, _, _) = draw::ink_box(&b).unwrap();
+        assert!((stops[0].x - x0 as f32).abs() < 6.0, "the first one is by the first letter: {} and {x0}", stops[0].x);
+        assert!(stops.iter().all(|s| s.h > 10.0 && s.y >= spots[0].1.start as f32 && s.y + s.h <= spots[0].1.end as f32 + 1.0));
+        assert_eq!(spots[1].2.len(), 1, "an empty part has one");
+        assert!(spots[1].2[0].x > 300.0);
+        // A sheet with nothing written still has its lines, but it is not a ticket.
+        assert_eq!(sheet(&[Paragraph::new(""), Paragraph::new("")]).unwrap().1.len(), 2);
+        assert!(paragraphs(WIDTH_DOTS, &[Paragraph::new("")]).is_err());
+        let (_, turned) = along(&list, None).unwrap();
+        assert_eq!(turned[0].2.len(), stops.len());
     }
 
     #[test]

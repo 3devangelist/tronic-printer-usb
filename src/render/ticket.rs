@@ -24,11 +24,21 @@ pub fn text_job(job: &Job, theme: Theme, body: &str, fields: &Fields, base: Text
         if !body.trim().is_empty() {
             return Err("give either text or paragraphs, not both".into());
         }
-        let mut list = Vec::with_capacity(specs.len());
-        for (i, spec) in specs.iter().enumerate() {
-            list.push(Paragraph::from_spec(spec).map_err(|e| format!("paragraph {}: {e}", i + 1))?);
+        let list = Paragraph::list_from_specs(&specs)?;
+        if let Some(length) = job.lengthwise()? {
+            if qr.is_some() {
+                return Err("on a label printed lengthwise the code goes in the text, as :qr=small=example.com:".into());
+            }
+            if list.iter().all(|p| p.text.trim().is_empty()) {
+                return Err("nothing to print".into());
+            }
+            let dots = length.map(|mm| mm as usize * super::DOTS_PER_MM);
+            return Ok(super::rotate_ccw(&rich::along(&list, dots)?.0));
         }
         return Ok(rich::paragraphs_with_qr(&list, qr.as_ref())?.bitmap);
+    }
+    if job.lengthwise()?.is_some() {
+        return Err("only paragraphs print lengthwise".into());
     }
     match qr {
         None => theme::render(theme, body, fields, base),
@@ -68,6 +78,29 @@ mod tests {
         }
         let picture = Bitmap::blank(20);
         assert_eq!(attach_job(&Job::new("image"), picture.clone()), Ok(picture));
+    }
+
+    #[test]
+    fn a_job_divides_decorates_and_turns() {
+        let row = Job::new("text")
+            .paragraph(&ParagraphSpec { share: "3".into(), decoration: "heart".into(), ..para("Para a", "", "") })
+            .paragraph(&ParagraphSpec { beside: true, ..para(":gift-fill:", "", "") })
+            .paragraph(&ParagraphSpec { decoration: "same".into(), ..para("Maria", "", "") });
+        let across = draw(&row, Theme::Plain).unwrap();
+        let turned = draw(&row.clone().param("lengthwise", true), Theme::Plain).unwrap();
+        let fixed = draw(&row.clone().param("lengthwise", true).param("length_mm", 60), Theme::Plain).unwrap();
+        assert_eq!((across.width, turned.width, fixed.width, fixed.height), (WIDTH_DOTS, WIDTH_DOTS, WIDTH_DOTS, 480));
+        assert_ne!(across, turned);
+        for (bad, why) in [
+            (Job::new("text").paragraph(&ParagraphSpec { decoration: "same".into(), ..para("a", "", "") }), "no decoration before"),
+            (Job::new("text").paragraph(&ParagraphSpec { decoration: "banana".into(), ..para("a", "", "") }), "unknown decoration"),
+            (Job::new("text").paragraph(&ParagraphSpec { share: "wide".into(), ..para("a", "", "") }), "share"),
+            (row.clone().param("lengthwise", true).param("length_mm", 9000), "length_mm"),
+            (Job::new("text").param("lengthwise", true).body("a"), "only paragraphs"),
+        ] {
+            let e = draw(&bad, Theme::Plain).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     #[test]
