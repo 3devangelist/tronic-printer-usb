@@ -23,7 +23,7 @@ use crate::voice;
 pub mod coach;
 pub mod sticker;
 
-/// The app's name, on the window, in the tray and wherever it introduces itself. Not the original
+/// The app's name, on the window and wherever it introduces itself. Not the original
 /// app's: both can be installed, and open, on the same PC.
 pub const APP_NAME: &str = "Tronic Printer USB";
 
