@@ -458,6 +458,39 @@ fn scene_shapes(s: &mut App) {
     s.toggle_panel(Panel::Shapes);
 }
 
+/// A made-up landscape in a part of its own.
+fn scene_photo(s: &mut App) {
+    let hills = |x: f32, at: f32, by: f32| at + by * (x / 70.0).sin() + by * 0.5 * (x / 31.0 + 1.0).sin();
+    let landscape = image::RgbImage::from_fn(480, 320, |x, y| {
+        let (x, y) = (x as f32, y as f32);
+        let shade = if (x - 360.0).hypot(y - 70.0) < 32.0 {
+            255.0
+        } else if y > hills(x + 90.0, 220.0, 16.0) {
+            50.0 + (y * 0.9).sin() * 25.0
+        } else if y > hills(x, 165.0, 26.0) {
+            120.0
+        } else {
+            175.0 + y * 0.35
+        };
+        image::Rgb([shade as u8; 3])
+    });
+    let file = std::env::temp_dir().join("landscape.png");
+    if landscape.save(&file).is_err() {
+        return;
+    }
+    sample(s, Template::Blank);
+    s.fix_width(200);
+    s.fix_height(240);
+    s.restyle(|p| p.align = render::Align::Center);
+    s.put_picture(&file);
+    s.refresh();
+}
+
+fn scene_photo_panel(s: &mut App) {
+    scene_photo(s);
+    s.toggle_panel(Panel::Picture);
+}
+
 /// The menu of a part.
 fn scene_cell_menu(s: &mut App) {
     scene_divided(s);
@@ -748,7 +781,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("divided", scene_divided), ("measures", scene_measures), ("polygon", scene_polygon), ("polygons", scene_polygons), ("measures-along", scene_measures_along), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("icons", scene_icons), ("emoji", scene_emoji), ("fonts", scene_fonts), ("shapes", scene_shapes), ("cell-menu", scene_cell_menu), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("divided", scene_divided), ("measures", scene_measures), ("polygon", scene_polygon), ("polygons", scene_polygons), ("measures-along", scene_measures_along), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("icons", scene_icons), ("emoji", scene_emoji), ("fonts", scene_fonts), ("shapes", scene_shapes), ("cell-menu", scene_cell_menu), ("photo", scene_photo), ("photo-panel", scene_photo_panel), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((800.0, 560.0)),
         setup: Some(setup),
         poll: Some(poll),

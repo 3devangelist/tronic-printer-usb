@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use super::attach::{self, Attached, QrAttach};
 use super::draw;
-use super::inline::Drawn;
+use super::inline::{Drawn, Object, Wide};
 use super::shape::{self, Deco, Fit, Shape, Size, Space};
 use super::svg;
 use super::text::{self, Align, FontChoice, ObjectBox, TextOpts};
@@ -205,6 +205,15 @@ impl Paragraph {
         }
     }
 
+    /// The picture, when there is nothing else.
+    fn photo(&self) -> Option<(String, Wide)> {
+        let name = self.text.strip_prefix(':')?.strip_suffix(':').filter(|n| !n.contains(':'))?;
+        match Object::parse(name)? {
+            Object::Picture { path, wide } => Some((path, wide)),
+            _ => None,
+        }
+    }
+
     /// The text with a character for each pictogram and object, and the objects drawn.
     fn words(&self, room: usize, tall: usize) -> Result<(String, Vec<Drawn>), String> {
         let (words, objects) = svg::with_icon_chars(&self.text);
@@ -215,7 +224,8 @@ impl Paragraph {
     /// smaller, or as big as it takes when they are made to fit.
     fn ink(&self, width: usize, tall: usize, cap: Option<usize>) -> Result<Ink, String> {
         let (asked, font, struck) = self.face();
-        let fit = self.fit && cap.is_some();
+        // Letters as tall as the part would leave a picture nowhere to go but the middle.
+        let fit = self.fit && cap.is_some() && self.photo().is_none();
         if self.text.trim().is_empty() {
             let px = match cap {
                 Some(cap) if fit => (cap as f32 / 1.2).min(points_to_dots(MAX_POINTS)),
@@ -231,7 +241,7 @@ impl Paragraph {
             return Ok(Ink { bitmap: Bitmap::blank_at(width, (px * 1.2) as usize), boxes: Vec::new(), stops, px });
         }
         // Pictograms are characters of the line: same size, same alignment, same band.
-        let (words, objects) = self.words(width.saturating_sub(2 * (MARGIN_X as usize + text::OBJECT_GAP)), cap.map_or(tall, |c| tall.min(c.saturating_sub(2 * text::OBJECT_GAP).max(8))))?;
+        let (words, objects) = self.words(width.saturating_sub(2 * (MARGIN_X as usize + text::OBJECT_GAP)), tall.min(cap.unwrap_or(tall)).saturating_sub(2 * text::OBJECT_GAP).max(8))?;
         let room = width as f32 - 2.0 * MARGIN_X;
         let Some(cap) = cap else {
             let px = fit_words(&words, font, asked, room, &objects)?;
@@ -278,7 +288,9 @@ impl Paragraph {
         }
         let (asked, font, struck) = self.face();
         let cap = self.tall.map(|t| t.saturating_sub(2 * CELL_PAD).max(LEAST_PX as usize));
-        let (words, objects) = self.words(WIDTH_DOTS, cap.map_or(tall, |c| tall.min(c.saturating_sub(2 * text::OBJECT_GAP).max(8))))?;
+        // A picture alone makes its part as wide as it is.
+        let room = if self.photo().is_some() { Wide::Largest.dots() } else { WIDTH_DOTS };
+        let (words, objects) = self.words(room, tall.min(cap.unwrap_or(tall)).saturating_sub(2 * text::OBJECT_GAP).max(8))?;
         let wide = |px: f32| Ok::<usize, String>(text::widest_line(&words, font, px, &objects)?.ceil() as usize + 2 * MARGIN_X as usize + strikes(struck, px) + 1);
         let Some(cap) = cap else { return wide(asked) };
         let mut px = if self.fit { points_to_dots(MAX_POINTS) } else { asked };
@@ -390,8 +402,9 @@ pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
 }
 
 /// Where a paragraph landed: its columns, its rows, where the caret can stand in it, and the size its
-/// letters came out at, in dots. Last, the left, top, width and height of the shape round it.
-pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>, f32, Option<[usize; 4]>);
+/// letters came out at, in dots. Last, the left, top, width and height of the shape round it, and those
+/// of the picture that is alone in it.
+pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>, f32, Option<[usize; 4]>, Option<[usize; 4]>);
 
 /// The rows of a list: the paragraphs that stand side by side.
 pub fn rows_of(list: &[Paragraph]) -> Vec<Range<usize>> {
@@ -693,7 +706,8 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
             let r = row_at(i);
             let (dx, dy) = (text_cells[i].0 as f32, top_of(i) as f32);
             let stops = inks[i].stops.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, ..*s }).collect();
-            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops, inks[i].px, inside[i].map(|n| box_of(n)))
+            let photo = inks[i].boxes.first().filter(|_| list[i].photo().is_some()).map(|b| [b.0 + text_cells[i].0, b.1 + top_of(i), b.2, b.3]);
+            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops, inks[i].px, inside[i].map(|n| box_of(n)), photo)
         })
         .collect();
     for (i, (x, y, ..)) in spots.iter().enumerate() {
@@ -734,8 +748,14 @@ pub fn sheet(list: &[Paragraph]) -> Result<(Bitmap, Vec<Spot>), String> {
 /// The spots moved by `dx`, `dy`.
 fn moved(spots: Vec<Spot>, dx: usize, dy: usize) -> Vec<Spot> {
     let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, ..s };
-    spots.into_iter().map(|(x, y, stops, px, round)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect(), px, round.map(|[x, y, w, h]| [x + dx, y + dy, w, h]))).collect()
+    let boxed = |[x, y, w, h]: [usize; 4]| [x + dx, y + dy, w, h];
+    spots.into_iter().map(|(x, y, stops, px, round, photo)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect(), px, round.map(boxed), photo.map(boxed))).collect()
 }
+
+/// The room a part has beside a picture alone in it, and over and under it: in a row of a fixed height,
+/// or in one that is not.
+pub const PHOTO_SIDE: usize = 2 * (MARGIN_X as usize + text::OBJECT_GAP);
+pub const PHOTO_OVER: (usize, usize) = (2 * (CELL_PAD + text::OBJECT_GAP), 2 * (BAND_PAD + text::OBJECT_GAP));
 
 /// White rows between a decoration and what is above and below it.
 const DECO_GAP: usize = 6;
@@ -771,7 +791,19 @@ pub fn fixed_length(list: &[Paragraph]) -> usize {
 pub fn along(list: &[Paragraph], length: Option<usize>) -> Result<(Bitmap, Vec<Spot>), String> {
     let mut scale = 1.0_f32;
     loop {
-        let smaller: Vec<Paragraph> = list.iter().map(|p| Paragraph { px: p.px * scale, tall: p.tall.map(|t| (t as f32 * scale) as usize), deco: p.deco.map(|d| d.shrunk(scale, WIDTH_DOTS - 2 * BAND_PAD)), ..p.clone() }).collect();
+        // The largest picture leaves room for the other lines, as they do for it.
+        let words = |p: &Paragraph| -> Result<String, String> {
+            match p.photo() {
+                Some((path, Wide::Largest)) if scale < 1.0 => {
+                    let (_, whole) = p.words(Wide::Largest.dots(), WIDTH_DOTS - PHOTO_OVER.1)?;
+                    let wide = whole.first().map_or(0, |d| d.0.width) as f32 * scale;
+                    Ok(format!(":{}:", Object::Picture { path, wide: Wide::Dots(wide.max(8.0) as u16) }.name()))
+                }
+                _ => Ok(p.text.clone()),
+            }
+        };
+        let texts = list.iter().map(words).collect::<Result<Vec<_>, _>>()?;
+        let smaller: Vec<Paragraph> = list.iter().zip(texts).map(|(p, text)| Paragraph { text, px: p.px * scale, tall: p.tall.map(|t| (t as f32 * scale) as usize), deco: p.deco.map(|d| d.shrunk(scale, WIDTH_DOTS - 2 * BAND_PAD)), ..p.clone() }).collect();
         let long = match length {
             Some(l) => l,
             None => {

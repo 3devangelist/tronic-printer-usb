@@ -22,13 +22,54 @@ use crate::protocol::Bitmap;
 pub const MIN_QR_DOTS: usize = 136;
 /// The widths a picture in a line may be asked for, in millimetres.
 pub const MAX_PICTURE_MM: u8 = 120;
+/// How wide a picture is when nobody chose, where there is room for it.
+const AUTO_PICTURE_MM: usize = 20;
+
+/// How wide a picture prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wide {
+    Auto,
+    /// All the room there is.
+    Largest,
+    Dots(u16),
+}
+
+impl Wide {
+    /// The most dots it takes, with room for them.
+    pub fn dots(self) -> usize {
+        match self {
+            Wide::Auto => AUTO_PICTURE_MM * DOTS_PER_MM,
+            Wide::Largest => MAX_PICTURE_MM as usize * DOTS_PER_MM,
+            Wide::Dots(dots) => dots as usize,
+        }
+    }
+
+    fn said(self) -> String {
+        match self {
+            Wide::Auto => "auto".into(),
+            Wide::Largest => "largest".into(),
+            Wide::Dots(dots) => (f32::from(dots) / DOTS_PER_MM as f32).to_string(),
+        }
+    }
+
+    fn read(said: &str) -> Option<Wide> {
+        match said {
+            "auto" => Some(Wide::Auto),
+            "largest" => Some(Wide::Largest),
+            _ => {
+                let mm = said.parse::<f32>().ok().filter(|mm| (1.0..=f32::from(MAX_PICTURE_MM)).contains(mm))?;
+                Some(Wide::Dots((mm * DOTS_PER_MM as f32).round() as u16))
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
     Qr { data: String, size: QrSize },
     Barcode { data: String, kind: CodeKind },
     /// A picture file, and how wide it prints.
-    Picture { path: String, mm: u8 },
+    Picture { path: String, wide: Wide },
     /// A dashed line across the part it stands in.
     Divider,
 }
@@ -78,7 +119,7 @@ impl Object {
                 let id = BARCODES.iter().find(|(_, k)| k == kind).map_or("code128", |(id, _)| id);
                 format!("barcode={id}={}", pack(data))
             }
-            Object::Picture { path, mm } => format!("picture={mm}={}", pack(path)),
+            Object::Picture { path, wide } => format!("picture={}={}", wide.said(), pack(path)),
             Object::Divider => "divider".into(),
         }
     }
@@ -96,7 +137,7 @@ impl Object {
         Some(match what {
             "qr" => Object::Qr { data, size: QrSize::by_id(how)? },
             "barcode" => Object::Barcode { data, kind: BARCODES.iter().find(|(id, _)| *id == how)?.1 },
-            "picture" => Object::Picture { path: data, mm: how.parse().ok().filter(|mm| (1..=MAX_PICTURE_MM).contains(mm))? },
+            "picture" => Object::Picture { path: data, wide: Wide::read(how)? },
             _ => return None,
         })
     }
@@ -106,7 +147,7 @@ impl Object {
         match self {
             Object::Qr { data, size } => qr(data, *size, room.min(tall)),
             Object::Barcode { data, kind } => barcode(data, *kind, room),
-            Object::Picture { path, mm } => photo(path, *mm, room, tall),
+            Object::Picture { path, wide } => photo(path, *wide, room, tall),
             Object::Divider => {
                 let mut b = Bitmap::blank_at(room.max(8), 9);
                 let right = b.width - 1;
@@ -168,10 +209,10 @@ type PhotoKey = (String, Option<SystemTime>, usize, usize);
 
 /// The picture dithered to dots. The ticket is drawn again on every key typed, so the last few
 /// pictures are kept; a file saved again is read again.
-fn photo(path: &str, mm: u8, room: usize, tall: usize) -> Result<Drawn, String> {
+fn photo(path: &str, wide: Wide, room: usize, tall: usize) -> Result<Drawn, String> {
     static KEPT: OnceLock<Mutex<HashMap<PhotoKey, Drawn>>> = OnceLock::new();
     let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let key = (path.to_string(), changed, room.min(mm as usize * DOTS_PER_MM), tall);
+    let key = (path.to_string(), changed, room.min(wide.dots()), tall);
     let kept = KEPT.get_or_init(Default::default);
     if let Some(d) = kept.lock().unwrap().get(&key) {
         return Ok(d.clone());
@@ -212,13 +253,16 @@ mod tests {
         for o in [
             Object::Qr { data: "https://example.com/a?b=50%&c=:x:".into(), size: QrSize::Large },
             Object::Barcode { data: "ABC=12".into(), kind: CodeKind::Code39 },
-            Object::Picture { path: r"C:\Fotos\café 100%.png".into(), mm: 20 },
+            Object::Picture { path: r"C:\Fotos\café 100%.png".into(), wide: Wide::Dots(156) },
+            Object::Picture { path: "a.png".into(), wide: Wide::Auto },
+            Object::Picture { path: "a.png".into(), wide: Wide::Largest },
             Object::Divider,
         ] {
             let name = o.name();
             assert!(!name.contains(':') && !name.contains('\n'), "{name}");
             assert_eq!(Object::parse(&name), Some(o), "{name}");
         }
+        assert_eq!(Object::parse("picture=20=a.png"), Some(Object::Picture { path: "a.png".into(), wide: Wide::Dots(160) }), "as labels were saved before");
         for words in ["", "30", "qr", "qr=", "qr=huge=x", "qr=small=", "picture=0=a.png", "note=a=b"] {
             assert_eq!(Object::parse(words), None, "{words}");
         }
@@ -249,12 +293,15 @@ mod tests {
     fn a_picture_keeps_its_shape() {
         let file = std::env::temp_dir().join(format!("tronic-inline-{}.png", std::process::id()));
         image::RgbImage::from_pixel(80, 40, image::Rgb([0, 0, 0])).save(&file).unwrap();
-        let o = Object::Picture { path: file.to_string_lossy().into_owned(), mm: 20 };
+        let path = file.to_string_lossy().into_owned();
+        let o = Object::Picture { path: path.clone(), wide: Wide::Dots(160) };
+        let largest = Object::Picture { path, wide: Wide::Largest }.draw(300, 1000).unwrap().0;
+        assert_eq!((largest.width, largest.height), (300, 150));
         let size = |room, tall| o.draw(room, tall).map(|Drawn(b)| (b.width, b.height)).unwrap();
         assert_eq!(size(384, 1000), (160, 80));
         assert_eq!(size(100, 1000), (100, 50), "never wider than its part");
         assert_eq!(size(384, 40), (80, 40), "nor taller than the paper");
         std::fs::remove_file(&file).unwrap();
-        assert!(Object::Picture { path: "no such file.png".into(), mm: 20 }.draw(384, 1000).is_err());
+        assert!(Object::Picture { path: "no such file.png".into(), wide: Wide::Auto }.draw(384, 1000).is_err());
     }
 }

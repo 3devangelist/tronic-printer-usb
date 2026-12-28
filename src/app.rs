@@ -1095,6 +1095,7 @@ impl App {
                 self.draw_lines(qr.as_ref()).map(|(bitmap, spots)| {
                     self.regions = self.line_regions(&spots, bitmap.height);
                     self.desk.spots = spots;
+                    self.make_thumb();
                     bitmap
                 })
             } else {

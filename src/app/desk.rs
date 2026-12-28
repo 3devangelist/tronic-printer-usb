@@ -14,7 +14,7 @@ use crate::protocol::{Bitmap, WIDTH_DOTS};
 use crate::render::faces;
 use crate::render::pictures::{self, Kind};
 use crate::render::attach::{QrAttach, QrPlace, QrSize};
-use crate::render::inline::{MAX_PICTURE_MM, Object};
+use crate::render::inline::{MAX_PICTURE_MM, Object, Wide};
 use crate::render::rich::{self, Spot, Stop};
 use crate::render::shape::{self, Deco, Form, Shape, Size};
 use crate::render::{self, Align, CodeKind, Family, TextOpts, Theme};
@@ -29,8 +29,10 @@ const EMPTY_LENGTH: usize = 400;
 pub const LONGEST_MM: u16 = (rich::MAX_LENGTH / render::DOTS_PER_MM) as u16;
 /// From here on the window says how long a label may be. Before that nobody needs to know.
 const NEAR_LONGEST_MM: usize = 135;
-/// How wide a picture goes in, in millimetres.
-const PICTURE_MM: u8 = 20;
+/// The narrowest a picture gets, in dots.
+const LEAST_PICTURE: usize = 32;
+/// The letters of a line that a picture takes, in points: bigger ones would make the line taller than it.
+const PICTURE_LINE: f32 = 16.0;
 
 /// What is open over the sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub enum Panel {
     Qr,
     Barcode,
     Shapes,
+    /// The picture that is alone in its part.
+    Picture,
     Fonts,
     Print,
     /// The settings of a ready-made ticket, on a small screen.
@@ -171,6 +175,8 @@ pub struct Desk {
     pub samples: Vec<Image>,
     /// The shapes of the decorations, for their buttons, in the order of `Shape::all`.
     pub shapes: Vec<Image>,
+    /// The pictures of the label, small and as they are, by their files.
+    pub thumbs: HashMap<String, Option<Image>>,
     /// The page of the icons that is open, and what is looked for in all of them.
     pub kind: Kind,
     pub icon_search: TextEdit,
@@ -220,6 +226,7 @@ impl Default for Desk {
             replaces: None,
             samples: Vec::new(),
             shapes: Vec::new(),
+            thumbs: HashMap::new(),
             kind: Kind::default(),
             icon_search: TextEdit::new(""),
             tiles: HashMap::new(),
@@ -253,6 +260,13 @@ fn word_at(text: &str, index: usize) -> Range<usize> {
     let start = (0..=at).rev().take_while(|i| word(*i)).last().unwrap_or(at);
     let end = (at..chars.len()).take_while(|i| word(*i)).last().unwrap_or(at) + 1;
     start..end
+}
+
+/// The next whole millimetre up or down from a measure in dots.
+fn whole_mm(dots: usize, by: i32) -> usize {
+    let mm = dots as f32 / render::DOTS_PER_MM as f32;
+    let mm = if by > 0 { (mm + 0.05).floor() + 1.0 } else { (mm - 0.05).ceil() - 1.0 };
+    if by == 0 { dots } else { (mm.max(1.0) * render::DOTS_PER_MM as f32) as usize }
 }
 
 /// Straight-alpha pixels turned a quarter clockwise.
@@ -324,6 +338,9 @@ impl App {
     /// The boxes that light what is selected in the typed line, in dots: x, y, width, height.
     pub fn selection_boxes(&self) -> Vec<(f32, f32, f32, f32)> {
         let (Some(line), Some(spot)) = (self.lines.get(self.line_at), self.desk.spots.get(self.line_at)) else { return Vec::new() };
+        if line.photo().is_some() {
+            return Vec::new();
+        }
         let (a, b) = line.text.range();
         let (a, b) = (index_at(&line.text.text, a), index_at(&line.text.text, b));
         let mut out: Vec<(f32, f32, f32, f32)> = Vec::new();
@@ -369,6 +386,13 @@ impl App {
         if shift || ctrl {
             self.press_line(line, shift, ctrl);
             self.focus_line();
+            return;
+        }
+        if self.lines[line].photo().is_some() {
+            self.place_caret(line, usize::MAX);
+            if clicks == 2 {
+                self.toggle_panel(Panel::Picture);
+            }
             return;
         }
         let object = self.object_under(line, x, y);
@@ -432,7 +456,7 @@ impl App {
     pub fn leave_part(&mut self, forward: bool) -> bool {
         let Some(line) = self.lines.get(self.line_at) else { return false };
         let (a, b) = line.text.range();
-        if a != b || a != if forward { line.text.text.len() } else { 0 } {
+        if line.photo().is_none() && (a != b || a != if forward { line.text.text.len() } else { 0 }) {
             return false;
         }
         self.next_part(forward, !forward)
@@ -508,6 +532,9 @@ impl App {
         }
         let fresh = self.fresh(at, at + 1);
         let line = &mut self.lines[at];
+        if line.photo().is_some() {
+            line.text.set_caret(line.text.text.len());
+        }
         let (a, b) = line.text.range();
         let after = line.words_in(b, line.text.text.len());
         if b < line.text.text.len() || a != b {
@@ -545,7 +572,7 @@ impl App {
         if self.lines[at - 1].text.text.is_empty() && whole(self.row_of(at - 1)) {
             self.drop_lines(|i| i == at - 1);
             self.place_caret(at - 1, 0);
-        } else if whole(self.row_of(at)) && whole(self.row_of(at - 1)) {
+        } else if whole(self.row_of(at)) && whole(self.row_of(at - 1)) && line.photo().is_none() && self.lines[at - 1].photo().is_none() {
             let words = line.words();
             let end = self.lines[at - 1].text.text.chars().count();
             self.drop_lines(|i| i == at);
@@ -1030,66 +1057,189 @@ impl App {
     /// A millimetre more or less across and down, from the size it is drawn at.
     pub fn step_deco(&mut self, across: i32, down: i32) {
         let Some([_, _, w, h]) = self.deco_box() else { return };
-        let to = |dots: usize, by: i32| {
-            let mm = dots as f32 / render::DOTS_PER_MM as f32;
-            let mm = if by > 0 { (mm + 0.05).floor() + 1.0 } else { (mm - 0.05).ceil() - 1.0 };
-            if by == 0 { dots } else { (mm.max(1.0) * render::DOTS_PER_MM as f32) as usize }
-        };
-        self.size_deco(to(w, across), to(h, down));
+        self.size_deco(whole_mm(w, across), whole_mm(h, down));
+    }
+
+    /// The width of the parts of this line that are not fixed, and how many there are beside this one.
+    fn shared(&self) -> (usize, Vec<usize>) {
+        let free: Vec<usize> = self.row_of(self.line_at).filter(|i| self.lines[*i].wide.is_none()).collect();
+        let shared = free.iter().filter_map(|i| self.desk.spots.get(*i)).map(|s| s.0.len()).sum();
+        (shared, free.into_iter().filter(|i| *i != self.line_at).collect())
+    }
+
+    /// How wide the part being typed can get: a fixed one no more than it is, and the others of the line
+    /// keep room for a letter.
+    fn widest(&self) -> usize {
+        let part = self.desk.spots.get(self.line_at).map_or(0, |s| s.0.len());
+        if self.lines[self.line_at].wide.is_some() {
+            return part;
+        }
+        if self.desk.turned && self.desk.length_mm.is_none() {
+            return rich::MAX_LENGTH;
+        }
+        let (shared, others) = self.shared();
+        shared.saturating_sub(others.len() * rich::LEAST).max(part)
+    }
+
+    /// Make the part being typed at least `wide` dots, with room the others give it.
+    fn widen(&mut self, wide: usize) {
+        let part = self.desk.spots.get(self.line_at).map_or(0, |s| s.0.len());
+        let (shared, others) = self.shared();
+        if self.lines[self.line_at].wide.is_none() && !self.desk.turned && !others.is_empty() && wide > part && wide < shared {
+            let theirs: f32 = others.iter().map(|i| self.lines[*i].share).sum();
+            self.lines[self.line_at].share = theirs * wide as f32 / (shared - wide) as f32;
+        }
     }
 
     /// Give the shape a size in dots. Its part grows with it, up to the paper; a fixed part does not.
     pub fn size_deco(&mut self, wide: usize, tall: usize) {
         let (Some(deco), Some(spot)) = (self.deco(), self.desk.spots.get(self.line_at)) else { return };
         let part = spot.0.len();
-        let row = self.row_of(self.line_at);
         let alone = self.lines.iter().filter(|l| l.deco.is_some_and(|d| d.id == deco.id)).count() == 1;
-        let line = &self.lines[self.line_at];
-        let (paper, roll) = if self.desk.turned { (rich::MAX_LENGTH, WIDTH_DOTS) } else { (WIDTH_DOTS, rich::MAX_LENGTH) };
-        let down = line.tall.filter(|_| alone).map_or(roll, usize::from);
-        // What the other parts of the line leave it: they keep room for a letter.
-        let free: Vec<usize> = row.clone().filter(|i| *i != self.line_at && self.lines[*i].wide.is_none()).collect();
-        let shared: usize = row.clone().filter(|i| self.lines[*i].wide.is_none()).filter_map(|i| self.desk.spots.get(i)).map(|s| s.0.len()).sum();
-        let grows = alone && line.wide.is_none();
-        let most = match (grows, self.desk.turned) {
-            (true, true) if self.desk.length_mm.is_none() => paper,
-            (true, _) => shared.saturating_sub(free.len() * rich::LEAST).max(part),
-            // A shape round several parts has the room it has.
-            (false, _) if alone => part,
-            _ => paper,
-        };
+        let roll = if self.desk.turned { WIDTH_DOTS } else { rich::MAX_LENGTH };
+        let down = self.lines[self.line_at].tall.filter(|_| alone).map_or(roll, usize::from);
+        // A shape round several parts has the room it has.
+        let most = if alone { self.widest().max(part) } else if self.desk.turned { rich::MAX_LENGTH } else { WIDTH_DOTS };
         let mut wide = wide.clamp(usize::from(shape::LEAST_WIDE), most.max(usize::from(shape::LEAST_WIDE)));
         if !deco.shape.is_box() {
             wide = wide.min((deco.shape.ratio(wide as f32) * down as f32) as usize);
         }
         let tall = tall.clamp(usize::from(shape::LEAST_WIDE), down);
-        if grows && !self.desk.turned && !free.is_empty() && wide > part && wide < shared {
-            let theirs: f32 = free.iter().map(|i| self.lines[*i].share).sum();
-            self.lines[self.line_at].share = theirs * wide as f32 / (shared - wide) as f32;
+        if alone {
+            self.widen(wide);
         }
         self.change_deco(|d| Deco { size: Size::Fixed(wide as u16, tall as u16), ..d });
     }
 
-    /// Take hold of a handle of the shape: -1, 0 or 1 across and down from its middle.
+    /// What the handles are round: the picture, or the shape.
+    pub fn grip_box(&self) -> Option<[usize; 4]> {
+        if self.photo().is_some() { self.photo_box() } else { self.deco_box() }
+    }
+
+    /// The picture that is all there is in the part being typed.
+    pub fn photo(&self) -> Option<(String, Wide)> {
+        self.lines.get(self.line_at)?.photo()
+    }
+
+    /// Where it is on the label: left, top, width and height.
+    pub fn photo_box(&self) -> Option<[usize; 4]> {
+        self.photo()?;
+        self.desk.spots.get(self.line_at)?.5
+    }
+
+    fn write_photo(&mut self, path: String, wide: Wide) {
+        let line = &mut self.lines[self.line_at];
+        let focused = line.text.focused;
+        line.text = Line::new(&format!(":{}:", Object::Picture { path, wide }.name()), line.pen).text;
+        line.text.focused = focused;
+        self.follow_lines();
+        self.touch();
+    }
+
+    /// Another picture or another size, in the same part. Ctrl+Z still takes back what came before.
+    fn change_photo(&mut self, path: String, wide: Wide) {
+        let was = self.said();
+        self.write_photo(path, wide);
+        let now = self.said();
+        if let Some(last) = self.desk.removed.last_mut().filter(|r| r.left == was) {
+            last.left = now;
+        }
+    }
+
+    /// As wide as pictures go in, or as big as there is room for.
+    pub fn fit_photo(&mut self, largest: bool) {
+        if let Some((path, _)) = self.photo() {
+            self.change_photo(path, if largest { Wide::Largest } else { Wide::Auto });
+        }
+    }
+
+    /// A millimetre wider or narrower, from the size it is drawn at.
+    pub fn step_photo(&mut self, up: bool) {
+        if let Some([_, _, w, _]) = self.photo_box() {
+            self.size_photo(whole_mm(w, if up { 1 } else { -1 }));
+        }
+    }
+
+    /// Give the picture a width in dots, and the height that goes with it. Its part grows with it, up to
+    /// the paper; a fixed one does not.
+    pub fn size_photo(&mut self, wide: usize) {
+        let (Some((path, _)), Some([_, _, w, h])) = (self.photo(), self.photo_box()) else { return };
+        let roll = if self.desk.turned { WIDTH_DOTS } else { rich::MAX_LENGTH };
+        let down = self.lines[self.line_at].tall.map_or(roll - rich::PHOTO_OVER.1, |t| usize::from(t).saturating_sub(rich::PHOTO_OVER.0));
+        let most = self.widest().saturating_sub(rich::PHOTO_SIDE).min(down * w / h.max(1)).min(Wide::Largest.dots());
+        let wide = wide.min(most).max(LEAST_PICTURE);
+        self.widen(wide + rich::PHOTO_SIDE);
+        self.change_photo(path, Wide::Dots(wide as u16));
+    }
+
+    /// The part stays, empty.
+    pub fn remove_photo(&mut self) {
+        if self.photo().is_none() {
+            return;
+        }
+        if self.desk.open == Panel::Picture {
+            self.close_panel();
+        }
+        let before = (self.lines.clone(), self.line_at);
+        self.lines[self.line_at].text = TextEdit::new("");
+        self.changed_cell(self.line_at, before);
+    }
+
+    /// Letters typed or composed in the part of a picture go nowhere. `words` is what it had.
+    pub fn keep_photo(&mut self, at: usize, words: &str) {
+        let Some(line) = self.lines.get_mut(at).filter(|l| self.line_at == at && l.text.pills().next().is_some()) else { return };
+        if line.words() != words {
+            line.text = Line::new(words, line.pen).text;
+            line.text.focused = true;
+        }
+    }
+
+    /// A line of its own under this one, for what cannot go in it.
+    fn line_below(&mut self) -> bool {
+        if !self.room_for(1) {
+            return false;
+        }
+        let end = self.row_of(self.line_at).end;
+        let like = self.fresh(self.line_at, end);
+        let pen = Pen { fit: false, valign: rich::Valign::default(), invert: like.deco.is_some() && like.pen.invert, ..like.pen };
+        self.lines.insert(end, Line { deco: like.deco, ..Line::new("", pen) });
+        self.pick_line(end);
+        true
+    }
+
+    /// The part of a picture takes nothing else: what is added goes under it.
+    pub(super) fn past_photo(&mut self) -> bool {
+        self.photo().is_none() || self.line_below()
+    }
+
+    /// Take hold of a handle of the shape or the picture: -1, 0 or 1 across and down from its middle.
     pub fn pull_grab(&mut self, way: (i8, i8)) {
-        self.desk.pulling = self.deco_box().map(|b| (b, way));
+        self.desk.pulling = self.grip_box().map(|b| (b, way));
     }
 
     /// The handle was pulled `dx`, `dy` dots from where it was.
     pub fn pull_deco(&mut self, dx: f32, dy: f32) {
-        let (Some(([_, _, w, h], way)), Some(deco)) = (self.desk.pulling, self.deco()) else { return };
+        let Some(([_, _, w, h], way)) = self.desk.pulling else { return };
+        let photo = self.photo().is_some();
         // It is in the middle of its part, so it grows to both sides. A row that is not fixed grows down.
-        let both = if self.lines[self.line_at].tall.is_some() { 2.0 } else { 1.0 };
-        let wide = w as f32 + 2.0 * dx * f32::from(way.0);
+        // A picture is where its part puts it.
+        let pen = self.pen();
+        let sides = if photo && pen.align != Align::Center { 1.0 } else { 2.0 };
+        let both = if self.lines[self.line_at].tall.is_some() && (!photo || pen.valign == rich::Valign::default()) { 2.0 } else { 1.0 };
+        let wide = w as f32 + sides * dx * f32::from(way.0);
         let tall = h as f32 + both * dy * f32::from(way.1);
-        let wide = if deco.shape.is_box() {
+        let wide = if !photo && self.deco().is_some_and(|d| d.shape.is_box()) {
             wide
         } else {
             // The corner follows the way the hand went most.
             let by_height = tall * w as f32 / h.max(1) as f32;
             if (by_height - w as f32).abs() > (wide - w as f32).abs() { by_height } else { wide }
         };
-        self.size_deco(wide.max(1.0) as usize, tall.max(1.0) as usize);
+        if photo {
+            self.size_photo(wide.max(1.0) as usize);
+        } else {
+            self.size_deco(wide.max(1.0) as usize, tall.max(1.0) as usize);
+        }
     }
 
     // ---- codes and pictures in the text --------------------------------------------------------------
@@ -1097,6 +1247,9 @@ impl App {
     /// Put a code, a picture or a divider where the caret is, or in place of the one being changed.
     pub fn put_object(&mut self, object: &Object) {
         self.sync_lines();
+        if !self.past_photo() {
+            return;
+        }
         let at = self.line_at.min(self.lines.len() - 1);
         let text = &mut self.lines[at].text;
         match self.desk.replaces.take().filter(|r| r.end <= text.text.len()) {
@@ -1129,6 +1282,8 @@ impl App {
         }
     }
 
+    /// A picture has its part for itself: an empty one, or a new line under one with something in it. With
+    /// the panel of a picture open it takes the place of that one.
     pub fn put_picture(&mut self, path: &Path) {
         if let Err(e) = render::load_picture(path) {
             self.error = Some(e);
@@ -1136,7 +1291,22 @@ impl App {
             return;
         }
         self.error = None;
-        self.put_object(&Object::Picture { path: path.to_string_lossy().into_owned(), mm: PICTURE_MM });
+        self.sync_lines();
+        let path = path.to_string_lossy().into_owned();
+        if let Some((_, wide)) = self.photo().filter(|_| self.desk.open == Panel::Picture) {
+            self.change_photo(path, wide);
+            return;
+        }
+        let before = (self.lines.clone(), self.line_at);
+        if !self.lines[self.line_at].text.text.is_empty() && !self.line_below() {
+            return;
+        }
+        let line = &mut self.lines[self.line_at];
+        line.pen.px = line.pen.px.min(rich::points_to_dots(PICTURE_LINE));
+        line.filler = false;
+        self.write_photo(path, Wide::Auto);
+        self.close_panel();
+        self.remember(before.0, before.1);
     }
 
     /// Keep a pasted picture in a file of its own, so the label can be printed again another day.
@@ -1221,9 +1391,10 @@ impl App {
     /// "+" and "−": the size of the selected picture or code, or else of the letters of the picked lines.
     pub fn step_size(&mut self, up: bool) {
         let bigger = match self.picked_object() {
-            Some((range, Object::Picture { path, mm })) => {
-                let mm = if up { mm.saturating_add(2) } else { mm.saturating_sub(2) }.clamp(4, MAX_PICTURE_MM);
-                Some((range, Object::Picture { path, mm }))
+            Some((range, Object::Picture { path, wide })) => {
+                let mm = (wide.dots() / render::DOTS_PER_MM) as u16;
+                let mm = if up { mm + 2 } else { mm.saturating_sub(2) }.clamp(4, u16::from(MAX_PICTURE_MM));
+                Some((range, Object::Picture { path, wide: Wide::Dots(mm * render::DOTS_PER_MM as u16) }))
             }
             Some((range, Object::Qr { data, size })) => {
                 let at = QrSize::ALL.iter().position(|s| *s == size).unwrap_or(0);
@@ -1254,7 +1425,7 @@ impl App {
     /// The size shown between "−" and "+".
     pub fn size_label(&self) -> String {
         match self.picked_object() {
-            Some((_, Object::Picture { mm, .. })) => format!("{mm} mm"),
+            Some((_, Object::Picture { wide, .. })) => format!("{} mm", wide.dots() / render::DOTS_PER_MM),
             Some((_, Object::Qr { size, .. })) => match size {
                 QrSize::Small => "Small".into(),
                 QrSize::Medium => "Medium".into(),
@@ -1438,6 +1609,17 @@ impl App {
             })
             .collect();
         self.desk.shapes = pictures;
+    }
+
+    /// The picture being changed, small, for its panel.
+    pub(super) fn make_thumb(&mut self) {
+        let Some((path, _)) = self.photo().filter(|p| !self.desk.thumbs.contains_key(&p.0)) else { return };
+        let Some(cache) = self.images.as_ref() else { return };
+        let image = render::load_picture(Path::new(&path)).ok().map(|s| {
+            let small = s.image().thumbnail(240, 160).to_rgba8();
+            shown(cache.rgba(small.width(), small.height(), small.into_raw()))
+        });
+        self.desk.thumbs.insert(path, image);
     }
 
     pub fn make_samples(&mut self) {
@@ -1637,6 +1819,95 @@ mod tests {
         // At the very start there is nothing to join.
         s.place_caret(0, 0);
         assert!(!s.join_back());
+    }
+
+    fn picture(name: &str) -> PathBuf {
+        let file = std::env::temp_dir().join(format!("tronic-{name}-{}.png", std::process::id()));
+        image::RgbImage::from_fn(90, 60, |x, y| image::Rgb([(x * 2 + y) as u8; 3])).save(&file).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_picture_has_its_part_for_itself() {
+        let file = picture("alone");
+        let mut s = desk("");
+        s.put_picture(&file);
+        s.refresh();
+        assert_eq!((s.lines.len(), s.photo().unwrap().1), (1, Wide::Auto));
+        let [_, _, w, h] = s.photo_box().unwrap();
+        assert_eq!((w, h), (160, 106));
+        // What is added after it goes under it, and never in it.
+        s.put_icon("heart-fill");
+        assert_eq!(s.lines[1].words(), ":heart-fill:");
+        s.pick_line(0);
+        s.paste_lines("Mel");
+        assert_eq!(words(&s)[1..], ["Mel", ":heart-fill:"]);
+        s.place_caret(1, 0);
+        assert!(s.join_back());
+        assert_eq!((s.lines.len(), s.line_at), (3, 0));
+        let kept = s.lines[0].words();
+        s.lines[0].write("abc");
+        s.keep_photo(0, &kept);
+        assert_eq!(s.lines[0].words(), kept);
+        s.break_line();
+        assert!(s.lines[0].photo().is_some() && s.lines[1].text.text.is_empty());
+        // Under what is written, which stays. Ctrl+Z takes the picture out, whatever its size.
+        let mut s = desk("Mel\nSal");
+        s.put_picture(&file);
+        s.refresh();
+        assert_eq!((words(&s)[0].as_str(), s.line_at, words(&s)[2].as_str()), ("Mel", 1, "Sal"));
+        s.step_photo(true);
+        assert!(s.put_back());
+        assert_eq!(words(&s), ["Mel", "Sal"]);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_picture_changes_its_size_and_keeps_its_proportions() {
+        let file = picture("sized");
+        let mut s = desk("");
+        s.put_picture(&file);
+        s.refresh();
+        let size = |s: &App| s.photo_box().map(|[_, _, w, h]| (w, h)).unwrap();
+        let in_shape = |(w, h): (usize, usize)| (w as f32 / h as f32 - 1.5).abs() < 0.05;
+        s.step_photo(true);
+        s.refresh();
+        assert_eq!(size(&s), (168, 112));
+        s.pull_grab((1, 1));
+        s.pull_deco(40.0, 0.0);
+        s.refresh();
+        assert!(size(&s).0 > 200 && in_shape(size(&s)), "{:?}", size(&s));
+        s.fit_photo(true);
+        s.refresh();
+        assert_eq!(size(&s).0, WIDTH_DOTS - rich::PHOTO_SIDE);
+        // A part that is not fixed grows, and the others give it room.
+        s.fit_photo(false);
+        s.divide_line();
+        s.refresh();
+        s.pick_line(0);
+        s.size_photo(280);
+        s.refresh();
+        assert!((275..=280).contains(&size(&s).0), "{:?}", size(&s));
+        // A fixed one keeps the picture inside.
+        s.fix_width(120);
+        s.fix_height(80);
+        s.refresh();
+        s.size_photo(500);
+        s.refresh();
+        let [x, y, w, h] = s.photo_box().unwrap();
+        let spot = &s.desk.spots[0];
+        assert!(x >= spot.0.start && x + w <= spot.0.end && y >= spot.1.start && y + h <= spot.1.end && in_shape((w, h)));
+        assert_eq!(s.measured(Measure::Height), Some(80));
+        s.remove_photo();
+        assert!(s.lines[0].text.text.is_empty() && s.put_back() && s.photo().is_some());
+        // Along the paper it goes past the width of the roll.
+        let mut s = desk("");
+        s.put_picture(&file);
+        s.turn_sheet();
+        s.fit_photo(true);
+        s.refresh();
+        assert!(s.composed.is_ok() && size(&s).0 > WIDTH_DOTS && in_shape(size(&s)), "{:?}", s.composed.as_ref().err());
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

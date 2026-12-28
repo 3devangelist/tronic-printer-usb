@@ -37,8 +37,10 @@ It is not affiliated with Lidl or Tronic.
 
 - **You write on the paper itself.** Each line has its own font, size, alignment and ink, and "+" divides
   it into parts: an item and its price, a pictogram and a name.
-- **Inside the text**: pictograms, QR codes, barcodes (Code 128, Code 39, EAN-13), pictures and dividers
-  go where the cursor is, like letters.
+- **Inside the text**: pictograms, QR codes, barcodes (Code 128, Code 39, EAN-13) and dividers go where
+  the cursor is, like letters.
+- **Pictures** have a part of the label for themselves. Pull a corner to change the size, or choose
+  "Largest"; the proportions always stay.
 - **Decorations** round one line or several: a shape you make yourself, from a rectangle to a hexagon, a
   star or a seal (sides, corner radius, depth), 11 plain drawings and 33 ornate frames. The line is solid,
   dashed, dash-dot or none, and "White ink" turns the inside black. Pull a corner to change the size.
@@ -200,8 +202,10 @@ Não está afiliado com o Lidl nem com a Tronic.
 
 - **Escreves no próprio papel.** Cada linha tem a sua fonte, tamanho, alinhamento e tinta, e o "+"
   divide-a em partes: um artigo e o preço, um pictograma e um nome.
-- **Dentro do texto**: pictogramas, códigos QR, códigos de barras (Code 128, Code 39, EAN-13), imagens e
+- **Dentro do texto**: pictogramas, códigos QR, códigos de barras (Code 128, Code 39, EAN-13) e
   divisórias entram onde está o cursor, como letras.
+- **Imagens**: cada uma tem uma célula só para ela. Puxas um canto para mudar o tamanho, ou escolhes
+  "Largest"; as proporções nunca mudam.
 - **Decorações** à volta de uma ou várias linhas: uma forma que fazes tu, de um retângulo a um hexágono, uma
   estrela ou um selo (lados, raio dos cantos, profundidade), 11 desenhos simples e 33 molduras trabalhadas.
   A linha é cheia, tracejada, traço e ponto ou nenhuma, e "White ink" põe o interior preto. Puxas um canto

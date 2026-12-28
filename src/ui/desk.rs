@@ -15,6 +15,7 @@ use crate::jobs::clamp_copies;
 use crate::render::attach::{QrSize, WifiSecurity};
 use crate::render::shape::{Form, Line, Shape, Size};
 use crate::render::pictures::Kind;
+use crate::render::inline::Wide;
 use crate::render::rich::Valign;
 use crate::render::{self, Align, CodeKind, Family, FontChoice, Theme};
 use crate::style::{self, coral, dim, ink, on_accent, panel, paper, paper_ink};
@@ -201,7 +202,9 @@ fn add_buttons(s: &App, wide: bool) -> Vec<El> {
         one("add-icon", "Icon", "Icon", &SMILE, s.desk.open == Panel::Icons, |s, _| s.toggle_panel(Panel::Icons)),
         one("add-qr", "QR code", "QR", &QR, s.desk.open == Panel::Qr, |s, _| s.toggle_panel(Panel::Qr)),
         one("add-barcode", "Barcode", "Barcode", &BARS, s.desk.open == Panel::Barcode, |s, _| s.toggle_panel(Panel::Barcode)),
-        one("add-picture", "Picture", "Picture", &PICTURE, false, choose_picture),
+        one("add-picture", "Picture", "Picture", &PICTURE, s.desk.open == Panel::Picture, |s, tx| {
+            if s.photo().is_some() { s.toggle_panel(Panel::Picture) } else { choose_picture(s, tx) }
+        }),
         one("add-shape", "Shape", "Shape", &HEART, s.desk.open == Panel::Shapes, |s, _| s.toggle_panel(Panel::Shapes)),
         one("add-divider", "Divider", "Divider", &DASHES, false, |s, _| s.put_divider()),
     ]
@@ -308,7 +311,7 @@ fn line_group(s: &App) -> El {
     let sign = |key: &str, name: &str, sign: &'static Icon, press: fn(&mut App)| {
         control(key, name, false, move |s, _| press(s)).size(24.0, 24.0).radius(6.0).child(icon(sign, 14.0).color(dim())).help(name.to_string())
     };
-    group("")
+    let c = group("")
         .child(
             row()
                 .w_full()
@@ -318,11 +321,70 @@ fn line_group(s: &App) -> El {
                 .child(sign("line-up", "Move this line up (Alt+Up)", &glyphs::CHEVRON_UP, |s| s.move_row(true)))
                 .child(sign("line-down", "Move this line down (Alt+Down)", &glyphs::CHEVRON_DOWN, |s| s.move_row(false)))
                 .child(sign("line-remove", "Take it out", &glyphs::CLOSE, |s| s.remove_picked())),
-        )
-        .child(row().w_full().center_y().child(size_control(s, 110.0)).child(row().grow(1.0)).child(bold_control(s)))
-        .child(row().w_full().gap(8.0).child(align_control(s).grow(1.0)).child(valign_control(s).grow(1.0)))
+        );
+    let places = row().w_full().gap(8.0).child(align_control(s).grow(1.0)).child(valign_control(s).grow(1.0));
+    // A picture has no letters to change.
+    if photo_alone(s) {
+        return c.child(places);
+    }
+    c.child(row().w_full().center_y().child(size_control(s, 110.0)).child(row().grow(1.0)).child(bold_control(s)))
+        .child(places)
         .child(ink_choice(s, &["Black ink", "White ink"]))
         .child(font_control(s))
+}
+
+/// What is being changed is one picture, and nothing written.
+fn photo_alone(s: &App) -> bool {
+    s.picked_count() <= 1 && s.photo().is_some()
+}
+
+/// The picture of the part, small, with its name and `more` beside it.
+fn picture_row(s: &App, (w, h): (f32, f32), more: El) -> El {
+    let path = s.photo().map(|p| p.0).unwrap_or_default();
+    let mut face = el().size(w, h).a11y_hidden();
+    if let Some(Some(image)) = s.desk.thumbs.get(&path) {
+        face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
+    }
+    let file = std::path::Path::new(&path);
+    // A pasted one is kept under a number.
+    let pasted = file.parent().and_then(|p| p.file_name()).is_some_and(|d| d == "pasted");
+    let name = if pasted { "Pasted picture".into() } else { file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
+    let said = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(text(name).font(STRONG).color(ink()).truncate()).child(more);
+    row().w_full().gap(GAP).center_y().child(face).child(said)
+}
+
+fn picture_size(s: &App) -> String {
+    let tenth = |dots: usize| (dots as f32 / crate::render::DOTS_PER_MM as f32 * 10.0).round() / 10.0;
+    let [_, _, w, h] = s.photo_box().unwrap_or_default();
+    format!("{} x {} mm", tenth(w), tenth(h))
+}
+
+/// The picture of the part in short. Its settings are in the panel that "Edit" opens.
+fn picture_group(s: &App) -> El {
+    group("Picture").key("picture").child(picture_row(s, (82.0, 55.0), small(picture_size(s)))).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(control("edit-picture", "Edit the picture", false, |s, _| s.toggle_panel(Panel::Picture)).grow(1.0).child(words("Edit", false)))
+            .child(control("remove-picture", "Remove the picture", false, |s, _| s.remove_photo()).grow(1.0).child(words("Remove", false))),
+    )
+}
+
+fn picture_panel(s: &App) -> El {
+    let on = match s.photo() {
+        Some((_, Wide::Auto)) => 0,
+        Some((_, Wide::Largest)) => 1,
+        _ => usize::MAX,
+    };
+    let change = control("change-picture", "Change picture", false, choose_picture).w_full().child(words("Change picture", false));
+    let size = stepper("picture-size", picture_size(s), ("Smaller", |s| s.step_photo(false)), ("Bigger", |s| s.step_photo(true)), 126.0);
+    col()
+        .w_full()
+        .gap(GAP)
+        .child(head("Picture"))
+        .child(picture_row(s, (102.0, 68.0), change))
+        .child(row().w_full().center_y().child(words("Size", false).grow(1.0)).child(size))
+        .child(worded("picture-fit", &["Automatic", "Largest"], on, |s, i| s.fit_photo(i == 1)))
 }
 
 fn shapes_grid(s: &App) -> El {
@@ -501,7 +563,7 @@ fn search_box(key: &str, label: &str, hint: &str, edit: &rune::TextEdit, of: fn(
 
 /// The panels where several things are chosen one after the other, until "OK".
 fn stays(panel: Panel) -> bool {
-    matches!(panel, Panel::Icons | Panel::Shapes)
+    matches!(panel, Panel::Icons | Panel::Shapes | Panel::Picture)
 }
 
 /// Escape in the search of the icons takes back the ones put in; elsewhere it only closes the panel.
@@ -516,7 +578,11 @@ fn search_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 /// What stays at the bottom of those panels.
 fn accept_bar(s: &App) -> El {
     let button = |key: &str, name: &'static str, on: bool, press: fn(&mut App)| control(key, name, on, move |s, _| press(s)).w(84.0).child(words(name, on));
-    let remove = (s.desk.open == Panel::Shapes && s.deco().is_some()).then(|| button("undecorate-here", "Remove", false, App::undecorate));
+    let remove = match s.desk.open {
+        Panel::Shapes if s.deco().is_some() => Some(button("undecorate-here", "Remove", false, App::undecorate)),
+        Panel::Picture => Some(button("remove-picture-here", "Remove", false, App::remove_photo)),
+        _ => None,
+    };
     row().w_full().gap(8.0).children(remove).child(el().grow(1.0)).child(button("panel-cancel", "Cancel", false, App::cancel_panel)).child(button("panel-ok", "OK", true, App::close_panel))
 }
 
@@ -664,12 +730,13 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         Panel::Barcode => ("add-barcode", 300.0, barcode_form(s)),
         // Several parts picked: the buttons that add to one line are not there.
         Panel::Shapes => (if wide && s.picked_count() > 1 { "edit-shape" } else { "add-shape" }, 314.0, shapes_panel(s)),
+        Panel::Picture => ("add-picture", 326.0, picture_panel(s)),
         Panel::Fonts => ("font", 340.0, fonts_panel(s)),
         Panel::Print => ("print-options", 290.0, col().w_full().gap(GAP).child(density_control(s)).child(copies_control(s))),
         Panel::Ticket => ("ticket-options", 340.0, ticket_settings(s)),
         Panel::About => ("about", 380.0, about(s)),
     };
-    let under = matches!(s.desk.open, Panel::Icons | Panel::Qr | Panel::Barcode | Panel::Shapes | Panel::About);
+    let under = matches!(s.desk.open, Panel::Icons | Panel::Qr | Panel::Barcode | Panel::Shapes | Panel::Picture | Panel::About);
     let place = match (wide, under) {
         (true, _) | (false, true) => Placement::BottomStart,
         (false, false) => Placement::TopStart,
@@ -743,6 +810,10 @@ fn sheet_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if e.is_command('z') && !m.shift && s.put_back() {
         tx.scroll_into_view("sheet-caret");
+        return true;
+    }
+    if plain && matches!(e.key, Key::Backspace | Key::Delete) && photo_alone(s) {
+        s.remove_photo();
         return true;
     }
     let done = match &e.key {
@@ -878,6 +949,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
         let nowhere = (0..1, 0..1);
         let spot = s.desk.spots.get(s.line_at).or(s.desk.spots.last()).map_or(nowhere, |spot| (spot.0.clone(), spot.1.clone()));
         let (x, y) = at(spot.0.start as f32, spot.1.start as f32);
+        let photo = line.photo().map(|_| (s.line_at, line.words()));
         let input = rune::text_input(&line.text, type_::BODY)
             .key("sheet-line")
             .label(format!("Line {}", s.line_at + 1))
@@ -886,7 +958,10 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
             .on_input_key(sheet_key)
             .on_submit(|s: &mut App, _: &mut Tx| s.break_line())
             .on_edit(|s: &mut App| s.line_edit_mut(s.line_at))
-            .on_input_change(|s: &mut App, tx: &mut Tx| {
+            .on_input_change(move |s: &mut App, tx: &mut Tx| {
+                if let Some((at, words)) = &photo {
+                    s.keep_photo(*at, words);
+                }
                 s.touch();
                 tx.scroll_into_view("sheet-caret");
             });
@@ -906,7 +981,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
     if let (Some(stop), false) = (s.caret_stop(), several) {
         let dark = s.lines.get(s.line_at).is_some_and(|l| l.deco.map_or(l.pen.invert, |d| d.dark()));
         let (x, y) = at(stop.x, stop.y);
-        out.push(el().key("sheet-caret").absolute(x - 1.0, y).size(2.0, (stop.h * z).max(8.0)).fill(if dark { paper() } else { paper_ink() }).a11y_hidden().inert());
+        out.push(el().key("sheet-caret").absolute(x - 1.0, y).size(2.0, (stop.h * z).max(8.0)).fill(if s.photo().is_some() { Color::TRANSPARENT } else if dark { paper() } else { paper_ink() }).a11y_hidden().inert());
         if s.lines.iter().all(|l| l.text.text.is_empty()) {
             // As the letters would, it gets smaller in a thin part, clear of a shape round it.
             let spot = s.desk.spots.get(s.line_at).map_or(0..0, |spot| spot.0.clone());
@@ -941,19 +1016,22 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
             .on_secondary_press_local(move |s: &mut App, p, _: &mut Tx| s.open_menu(p.x / z - ox, p.y / z - oy, (p.window_x, p.window_y))),
     );
 
-    // The handles of the shape: the corners, and the sides of a rectangle, which stretches.
-    if let (Some(deco), Some([bx, by, bw, bh])) = (s.deco(), s.deco_box()) {
+    // The handles of the picture or the shape: the corners, and the sides of a rectangle, which stretches.
+    if let Some([bx, by, bw, bh]) = s.grip_box() {
         const GRIP: f32 = 11.0;
+        let photo = s.photo().is_some();
+        let stretches = !photo && s.deco().is_some_and(|d| d.shape.is_box());
+        let help = if photo { "Drag to change the size of the picture" } else { "Drag to change the size of the shape" };
         let sides = [(0, -1), (0, 1), (-1, 0), (1, 0)];
         let corners = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
-        for way in corners.into_iter().chain(sides.into_iter().filter(|_| deco.shape.is_box())) {
+        for way in corners.into_iter().chain(sides.into_iter().filter(|_| stretches)) {
             let along = |from: usize, long: usize, way: i8| from as f32 + long as f32 * (f32::from(way) + 1.0) / 2.0;
             let (x, y) = at(along(bx, bw, way.0), along(by, bh, way.1));
             out.push(
                 el().key(format!("pull-{}-{}", way.0, way.1))
                     .role("slider")
-                    .label("Drag to change the size of the shape".to_string())
-                    .help("Drag to change the size of the shape")
+                    .label(help.to_string())
+                    .help(help)
                     .absolute(x - GRIP / 2.0, y - GRIP / 2.0)
                     .size(GRIP, GRIP)
                     .radius(if way.0 == 0 || way.1 == 0 { GRIP / 2.0 } else { 2.5 })
@@ -1261,6 +1339,9 @@ fn side(s: &App) -> El {
             // The words come first: the shape round them seldom changes.
             c = c.child(line_group(s));
         }
+        if photo_alone(s) {
+            c = c.child(picture_group(s));
+        }
         if several || s.deco().is_some() {
             c = c.child(deco_group(s));
         }
@@ -1298,6 +1379,9 @@ fn upper_bar(s: &App) -> El {
 fn lower_bar(s: &App) -> El {
     let bar = row().key("lower-bar").w_full().gap(8.0).center_y();
     if s.on_desk() {
+        if photo_alone(s) {
+            return bar.child(align_control(s)).child(valign_button(s)).child(row().grow(1.0)).child(print_button(s));
+        }
         bar.child(size_control(s, 56.0))
             .child(bold_control(s))
             .child(align_control(s))
@@ -1673,6 +1757,48 @@ mod tests {
             assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(), Some("App settings" | "APP SETTINGS"))));
             assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Feed 3 mm")));
         }
+    }
+
+    #[test]
+    fn a_picture_takes_no_letters_and_has_its_own_panel() {
+        let file = std::env::temp_dir().join(format!("tronic-window-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(90, 60, image::Rgb([90, 90, 90])).save(&file).unwrap();
+        for size in [(1180.0, 820.0), (868.0, 629.0)] {
+            let mut rt = window(size, |s| s.put_picture(&file));
+            let settle = |rt: &mut rune::Runtime<App>| (0..30).for_each(|_| { rt.frame(1.0 / 60.0); });
+            let key = |rt: &mut rune::Runtime<App>, key: rune::Key| {
+                rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+                settle(rt);
+            };
+            let press = |rt: &mut rune::Runtime<App>, key: &str| {
+                let [x, y, w, h] = rect(rt, key);
+                rt.pointer_down(x + w / 2.0, y + h / 2.0);
+                rt.frame(1.0 / 60.0);
+                rt.pointer_up(x + w / 2.0, y + h / 2.0);
+                settle(rt);
+            };
+            settle(&mut rt);
+            assert!(rt.elements().iter().all(|e| !matches!(e.key.as_deref(), Some("bold" | "font" | "ink"))), "no letters to change");
+            key(&mut rt, rune::Key::Text("a".into()));
+            assert!(rt.state.photo().is_some(), "{:?}", rt.state.lines[0].words());
+            rect(&rt, "pull-1-1");
+            press(&mut rt, "add-picture");
+            assert_eq!(rt.state.desk.open, Panel::Picture);
+            let [x, y, w, h] = rect(&rt, "panel");
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1);
+            press(&mut rt, "picture-size-more");
+            assert_eq!(rt.state.photo().unwrap().1, Wide::Dots(168));
+            press(&mut rt, "panel-cancel");
+            assert_eq!((rt.state.desk.open, rt.state.photo().unwrap().1), (Panel::None, Wide::Auto));
+            key(&mut rt, rune::Key::Enter);
+            key(&mut rt, rune::Key::Text("b".into()));
+            assert!(rt.state.lines[0].photo().is_some() && rt.state.lines[1].words() == "b");
+            rt.state.pick_line(0);
+            settle(&mut rt);
+            key(&mut rt, rune::Key::Backspace);
+            assert!(rt.state.lines[0].text.text.is_empty() && rt.state.lines.len() == 2);
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

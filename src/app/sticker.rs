@@ -4,6 +4,7 @@
 use rune::TextEdit;
 
 use super::App;
+use crate::render::inline::{Object, Wide};
 use crate::render::attach::{self, QrAttach, QrData, QrPlace, QrSize, WifiSecurity};
 use crate::render::rich::{self, Paragraph, Spot, Valign};
 use crate::render::shape::Deco;
@@ -93,6 +94,18 @@ impl Line {
             return self.text.display().0.to_string();
         }
         self.words_in(0, self.text.text.len())
+    }
+
+    /// The picture, when the line is that and nothing else: then it takes no text.
+    pub fn photo(&self) -> Option<(String, Wide)> {
+        let (range, name) = self.text.pills().next()?;
+        if range.start > 0 || range.end < self.text.text.len() {
+            return None;
+        }
+        match Object::parse(name)? {
+            Object::Picture { path, wide } => Some((path, wide)),
+            _ => None,
+        }
     }
 
     /// What is selected in the box, with pictograms by name.
@@ -429,6 +442,9 @@ impl App {
     /// Paste into the line being typed. Each line of the pasted text becomes a line of the sheet.
     pub fn paste_lines(&mut self, text: &str) {
         self.sync_lines();
+        if !self.past_photo() {
+            return;
+        }
         let clean = |l: &str| l.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect::<String>();
         let mut new = text.lines().map(clean);
         let (Some(first), Some(line)) = (new.next(), self.lines.get_mut(self.line_at)) else { return };
@@ -455,7 +471,7 @@ impl App {
             return;
         }
         self.sync_lines();
-        if svg::icon_named(name).is_none() {
+        if svg::icon_named(name).is_none() || !self.past_photo() {
             return;
         }
         let at = self.line_at.min(self.lines.len() - 1);
