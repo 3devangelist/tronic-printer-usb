@@ -426,11 +426,26 @@ fn search_box(key: &str, label: &str, hint: &str, edit: &rune::TextEdit, of: fn(
         .label(label.to_string())
         .placeholder(hint.to_string())
         .width(None)
-        .on_key(print_key)
+        .on_key(search_key)
         .on_edit(of)
         .on_change(|s: &mut App, _: &mut Tx| s.panel_changed())
         .build(kit())
         .key(key.to_string())
+}
+
+/// Escape in the search of the icons takes back the ones put in; elsewhere it only closes the panel.
+fn search_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(e.key, rune::Key::Escape) && s.desk.open == Panel::Icons {
+        s.cancel_panel();
+        return true;
+    }
+    print_key(s, e, tx)
+}
+
+/// What stays at the bottom of a panel where several things are chosen one after the other.
+fn accept_bar() -> El {
+    let button = |key: &str, name: &'static str, on: bool, press: fn(&mut App)| control(key, name, on, move |s, _| press(s)).w(84.0).child(words(name, on));
+    row().w_full().gap(8.0).child(el().grow(1.0)).child(button("panel-cancel", "Cancel", false, App::cancel_panel)).child(button("panel-ok", "OK", true, App::close_panel))
 }
 
 /// What stays at the top of the icons while they scroll: the search and the pages.
@@ -458,10 +473,7 @@ fn icons_panel(s: &App) -> El {
     }
     let mut tiles = row().w_full().gap(6.0).flex_wrap();
     for &(name, label) in list.iter().take(MOST) {
-        let mut tile = control(&format!("icon-{name}"), label, false, move |s, _| {
-            s.put_icon(name);
-            s.close_panel();
-        })
+        let mut tile = control(&format!("icon-{name}"), label, false, move |s, _| s.drop_icon(name))
         .size(40.0, 40.0)
         .fill(paper())
         .help(label.to_string());
@@ -598,7 +610,7 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         Panel::Fonts => Some(search_box("font-search", "Search the typefaces", "Search", &s.desk.font_search, |s| &mut s.desk.font_search)),
         _ => None,
     };
-    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).gap(GAP).fill(panel()).children(top).child(body), 12.0)
+    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).gap(GAP).fill(panel()).children(top).child(body).children((s.desk.open == Panel::Icons).then(accept_bar)), 12.0)
         .fill(panel())
         .modal(true, |s: &mut App| s.close_panel());
     Some(popover::anchored(kit(), surface, anchor, place, 8.0))
@@ -1489,13 +1501,42 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        let [x, y, w, h] = rect(&rt, "icon-balloon-fill");
-        press(&mut rt, x + w / 2.0, y + h / 2.0);
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
+        // The panel stays for another one, and what is typed goes on being its search.
+        let settle = |rt: &mut rune::Runtime<App>| (0..30).for_each(|_| { rt.frame(1.0 / 60.0); });
+        for _ in 0..2 {
+            let [x, y, w, h] = rect(&rt, "icon-balloon-fill");
+            press(&mut rt, x + w / 2.0, y + h / 2.0);
+            settle(&mut rt);
         }
+        assert_eq!(rt.state.desk.open, Panel::Icons);
+        key(&mut rt, rune::Key::Text("b".into()));
+        assert_eq!(rt.state.desk.icon_search.display().0, "b");
+        let [x, y, w, h] = rect(&rt, "panel-ok");
+        press(&mut rt, x + w / 2.0, y + h / 2.0);
+        settle(&mut rt);
         key(&mut rt, rune::Key::Text("!".into()));
-        assert_eq!(rt.state.lines[1].words(), "2:balloon-fill:!");
+        assert_eq!(rt.state.lines[1].words(), "2:balloon-fill::balloon-fill:!");
+        // Escape and "Cancel" take back only the ones of this time.
+        for by_key in [true, false] {
+            rt.state.toggle_panel(Panel::Icons);
+            rt.invalidate();
+            settle(&mut rt);
+            let [x, y, w, h] = rect(&rt, "icon-balloon-fill");
+            press(&mut rt, x + w / 2.0, y + h / 2.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.lines[1].words(), "2:balloon-fill::balloon-fill:!:balloon-fill:");
+            if by_key {
+                key(&mut rt, rune::Key::Escape);
+            } else {
+                let [x, y, w, h] = rect(&rt, "panel-cancel");
+                press(&mut rt, x + w / 2.0, y + h / 2.0);
+            }
+            settle(&mut rt);
+            assert_eq!(rt.state.desk.open, Panel::None);
+            assert_eq!(rt.state.lines[1].words(), "2:balloon-fill::balloon-fill:!");
+        }
+        key(&mut rt, rune::Key::Text("?".into()));
+        assert_eq!(rt.state.lines[1].words(), "2:balloon-fill::balloon-fill:!?", "the keys are back on the paper");
     }
 
     #[test]

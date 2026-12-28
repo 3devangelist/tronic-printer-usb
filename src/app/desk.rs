@@ -135,6 +135,8 @@ impl Template {
 /// What the window keeps about the sheet besides its lines.
 pub struct Desk {
     pub open: Panel,
+    /// The lines as they were when the panel opened, and the one being typed: "Cancel" puts them back.
+    before: Option<(Vec<Line>, usize)>,
     pub gallery: Gallery,
     /// Printed along the paper instead of across it.
     pub turned: bool,
@@ -194,6 +196,7 @@ impl Default for Desk {
     fn default() -> Self {
         Desk {
             open: Panel::None,
+            before: None,
             gallery: Gallery::Closed,
             turned: false,
             length_mm: None,
@@ -1190,6 +1193,8 @@ impl App {
             self.close_panel();
             return;
         }
+        self.sync_lines();
+        self.desk.before = Some((self.lines.clone(), self.line_at));
         self.desk.open = panel;
         self.desk.replaces = None;
         self.desk.refused = None;
@@ -1262,8 +1267,27 @@ impl App {
         !missing.is_empty()
     }
 
+    /// Close the panel and take back what was done in it.
+    pub fn cancel_panel(&mut self) {
+        if let Some((lines, at)) = self.desk.before.take() {
+            self.lines = lines;
+            self.line_at = at;
+            self.follow_lines();
+        }
+        self.close_panel();
+    }
+
+    /// An icon from the panel goes where the caret is. The panel stays, with the keys in its search, for
+    /// the next one.
+    pub fn drop_icon(&mut self, name: &str) {
+        self.put_icon(name);
+        self.lines.iter_mut().for_each(|l| l.text.focused = false);
+        self.desk.icon_search.focused = true;
+    }
+
     pub fn close_panel(&mut self) {
         self.desk.open = Panel::None;
+        self.desk.before = None;
         self.desk.replaces = None;
         self.desk.refused = None;
         self.desk.icon_search.focused = false;
