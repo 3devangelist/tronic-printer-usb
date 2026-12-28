@@ -77,10 +77,13 @@ pub fn tools() -> Value {
                         "beside": { "type": "boolean", "description": "On the same row as the paragraph before it, to its right: an item and its price, a pictogram and its name." },
                         "share": { "type": "number", "minimum": 0.05, "maximum": 20, "description": "How much of the row it takes next to the others on it. Default 1: a 3 beside a 1 takes three quarters." },
                         "decoration": { "type": "string", "enum": shapes, "description": "A shape drawn round it. The first 11 grow with the text; the others are ornate frames that keep their proportions, so a long text gets smaller inside them. same puts it inside the shape of the paragraph before, so one shape goes round several." },
-                        "filled": { "type": "boolean", "description": "One of the first 11 shapes, black with white text, instead of an outline." } } }
+                        "filled": { "type": "boolean", "description": "One of the first 11 shapes, black with white text, instead of an outline." },
+                        "width_mm": { "type": "number", "minimum": 3, "maximum": 150, "description": "A fixed width for this part of its row; the parts beside it without one share what is left. Across the paper there are 48 mm in all; lengthwise the label grows with it." },
+                        "height_mm": { "type": "number", "minimum": 3, "maximum": 150, "description": "A fixed height for its row. Without a size the letters grow to fill it, on one line; with a size they keep it, and get smaller only when they do not fit." },
+                        "valign": { "type": "string", "enum": ["top", "middle", "bottom"], "description": "Where the text stands in a part taller than it. Default middle." } } }
                 },
-                "lengthwise": { "type": "boolean", "description": "Print the paragraphs along the paper, turned 90 degrees, for long labels: 48 mm tall, as long as the text." },
-                "length_mm": { "type": "number", "minimum": 10, "maximum": 300, "description": "With lengthwise: a fixed length. The text shrinks to fit." },
+                "lengthwise": { "type": "boolean", "description": "Print the paragraphs along the paper, turned 90 degrees, for long labels: 48 mm tall, as long as the text, at most 150 mm. A longer text wraps." },
+                "length_mm": { "type": "number", "minimum": 10, "maximum": 150, "description": "With lengthwise: a fixed length. The text shrinks to fit." },
                 "qr": qr.clone(),
                 "font": { "type": "string", "description": format!("Default sans. Use mono for tables or code. The name of any typeface installed on this computer, or one of: {}.", FONTS.join(", ")) },
                 "size": size,
@@ -147,7 +150,7 @@ fn paragraphs_arg(args: &Value) -> Result<Vec<ParagraphSpec>, String> {
         .enumerate()
         .map(|(i, p)| {
             let text = text_arg(p, "text").ok_or_else(|| format!("paragraph {} has no 'text'", i + 1))?;
-            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true", beside: said(p, "beside") == "true", share: said(p, "share"), decoration: said(p, "decoration"), filled: said(p, "filled") == "true" })
+            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true", beside: said(p, "beside") == "true", share: said(p, "share"), decoration: said(p, "decoration"), filled: said(p, "filled") == "true", width_mm: said(p, "width_mm"), height_mm: said(p, "height_mm"), valign: said(p, "valign") })
         })
         .collect()
 }

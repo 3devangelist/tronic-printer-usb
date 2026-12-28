@@ -1007,7 +1007,7 @@ impl App {
         self.lines_from_preset(&preset.lines);
         self.qr = sticker::QrCard::from_preset(preset.qr.as_ref());
         self.desk.turned = preset.along.is_some();
-        self.desk.length_mm = preset.along.filter(|mm| *mm > 0);
+        self.desk.length_mm = preset.along.filter(|mm| *mm > 0).map(|mm| mm.min(desk::LONGEST_MM));
         self.desk.gallery = desk::Gallery::Closed;
         if !self.classic {
             self.absorb_qr();

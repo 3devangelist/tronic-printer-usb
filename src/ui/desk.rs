@@ -8,13 +8,14 @@ use rune::tok::type_;
 use rune::{Color, Cursor, Cx, Drag, El, FileDialogOptions, Icon, Phase, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Placement, ScrollBar, TextInput, glyphs, popover};
 
-use crate::app::desk::{Gallery, Panel, Template};
+use crate::app::desk::{Gallery, Measure, Panel, Template};
 use crate::app::sticker::{QrKind, sentence};
 use crate::app::{App, LINE_DOTS, Link, Mode};
 use crate::jobs::clamp_copies;
 use crate::render::attach::{QrSize, WifiSecurity};
 use crate::render::shape::Shape;
 use crate::render::pictures::Kind;
+use crate::render::rich::Valign;
 use crate::render::{self, Align, CodeKind, Family, FontChoice, Theme};
 use crate::style::{self, coral, dim, ink, on_accent, panel, paper, paper_ink};
 use crate::version;
@@ -33,8 +34,11 @@ const GAP: f32 = 10.0;
 const FRONT: f32 = MACHINE_H - SLIT_FRONT;
 /// The smallest the printer and its paper are drawn; past that the paper scrolls.
 const LEAST: f32 = 0.56;
-/// Room kept beside the paper for the "+" and the "−".
-const BESIDE: f32 = 88.0;
+/// Room kept beside the paper for the "+" and the "−", and for the measures.
+const BESIDE: f32 = 112.0;
+/// The boxes with the measures of the part being typed.
+const TAG_W: f32 = 100.0;
+const TAG_H: f32 = 28.0;
 const PLUS: f32 = 30.0;
 
 const HEAD: TextStyle = TextStyle::new(11.0, 600.0);
@@ -52,6 +56,12 @@ static TURN: Icon = Icon { name: "desk-turn", view: 16.0, body: r#"<path d="M3.4
 static LEFT: Icon = Icon { name: "desk-left", view: 16.0, body: r#"<path d="M3 4H13M3 8H9M3 12H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
 static CENTER: Icon = Icon { name: "desk-center", view: 16.0, body: r#"<path d="M3 4H13M5 8H11M4 12H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
 static RIGHT: Icon = Icon { name: "desk-right", view: 16.0, body: r#"<path d="M3 4H13M7 8H13M5 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
+static TOP: Icon = Icon { name: "desk-top", view: 16.0, body: r#"<path d="M2.6 2.8H13.4M5 6H11M5 9H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
+static MIDDLE: Icon = Icon { name: "desk-middle", view: 16.0, body: r#"<path d="M2.6 2.8H13.4M5 6.5H11M5 9.5H11M2.6 13.2H13.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
+static BOTTOM: Icon = Icon { name: "desk-bottom", view: 16.0, body: r#"<path d="M5 7H11M5 10H11M2.6 13.2H13.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"# };
+static ACROSS: Icon = Icon { name: "desk-across", view: 16.0, body: r#"<path d="M1.8 8H14.2M4.6 5L1.8 8L4.6 11M11.4 5L14.2 8L11.4 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"# };
+static DOWN: Icon = Icon { name: "desk-down", view: 16.0, body: r#"<path d="M8 1.8V14.2M5 4.6L8 1.8L11 4.6M5 11.4L8 14.2L11 11.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"# };
+static PADLOCK: Icon = Icon { name: "desk-padlock", view: 16.0, body: r#"<path d="M3.4 7.2H12.6V13.6H3.4Z" fill="currentColor"/><path d="M5.2 7.2V5.2A2.8 2.8 0 0 1 10.8 5.2V7.2" stroke="currentColor" stroke-width="1.5"/>"# };
 static MINUS_SIGN: Icon = Icon { name: "desk-minus", view: 16.0, body: r#"<path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"# };
 static PLUS_SIGN: Icon = Icon { name: "desk-plus", view: 16.0, body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"# };
 
@@ -218,6 +228,13 @@ fn align_control(s: &App) -> El {
     choices("align", faces, on, |s, i| s.restyle(|p| p.align = ALIGNS[i]))
 }
 
+fn valign_control(s: &App) -> El {
+    let on = s.pen().valign as usize;
+    let signs = [(&TOP, "Top"), (&MIDDLE, "Middle"), (&BOTTOM, "Bottom")];
+    let faces = signs.iter().enumerate().map(|(i, (sign, name))| (icon(sign, 16.0).color(inked(i == on)), *name)).collect();
+    choices("valign", faces, on, |s, i| s.restyle(|p| p.valign = Valign::ALL[i]))
+}
+
 fn ink_choice(s: &App, names: &[&'static str; 2]) -> El {
     worded("ink", names, usize::from(s.pen().invert), |s, i| s.restyle(|p| p.invert = i == 1))
 }
@@ -282,7 +299,7 @@ fn line_group(s: &App) -> El {
                 .child(sign("line-remove", "Take it out", &glyphs::CLOSE, |s| s.remove_picked())),
         )
         .child(row().w_full().center_y().child(size_control(s, 110.0)).child(row().grow(1.0)).child(bold_control(s)))
-        .child(align_control(s))
+        .child(row().w_full().gap(8.0).child(align_control(s).grow(1.0)).child(valign_control(s).grow(1.0)))
         .child(ink_choice(s, &["Black ink", "White ink"]))
         .child(font_control(s))
 }
@@ -629,6 +646,78 @@ fn sheet_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     done
 }
 
+fn measure_key(s: &mut App, e: &rune::KeyEvent, _: &mut Tx) -> bool {
+    if matches!(e.key, rune::Key::Escape) {
+        s.leave_measure();
+        return true;
+    }
+    s.key_shortcut(e)
+}
+
+/// The width or the height of the part being typed. A press opens it to write another, which stays fixed
+/// until its padlock is pressed.
+fn measure_tag(s: &App, side: Measure, x: f32, y: f32) -> El {
+    let (key, name, sign) = match side {
+        Measure::Width => ("measure-width", "Width of this part", &ACROSS),
+        Measure::Height => ("measure-height", "Height of this line", &DOWN),
+    };
+    let (x, y) = (x.max(0.0), y.max(0.0));
+    if s.desk.measuring == Some(side) {
+        return TextInput::new(&s.desk.measure_text)
+            .label(format!("{name}, in millimetres"))
+            .width(None)
+            .height(TAG_H)
+            .on_key(measure_key)
+            .on_submit(|s: &mut App, _: &mut Tx| s.measure_typed())
+            .on_edit(|s: &mut App| &mut s.desk.measure_text)
+            .build(kit())
+            .key(format!("{key}-box"))
+            .absolute(x, y)
+            .w(TAG_W);
+    }
+    let fixed = s.is_fixed(side);
+    let label = s.measure_label(side);
+    let face = row()
+        .key(key.to_string())
+        .role("button")
+        .label(format!("{name}: {label}"))
+        .help(if fixed { "Fixed. Press to change it" } else { "Press to fix it" })
+        .focusable(true)
+        .preserve_focus_on_press(true)
+        .grow(1.0)
+        .h_full()
+        .gap(5.0)
+        .center()
+        .on_press(move |s: &mut App| s.start_measuring(side))
+        .child(icon(sign, 13.0).color(if fixed { on_accent() } else { dim() }).a11y_hidden())
+        .child(text(label).font(STRONG).color(inked(fixed)));
+    let tag = row()
+        .key(format!("{key}-tag"))
+        .absolute(x, y)
+        .size(TAG_W, TAG_H)
+        .radius(8.0)
+        .fill(if fixed { coral() } else { panel() })
+        .border(1.0, if fixed { coral() } else { edge() })
+        .child(face);
+    if !fixed {
+        return tag;
+    }
+    tag.child(
+        row()
+            .key(format!("{key}-lock"))
+            .role("button")
+            .label("Automatic again".to_string())
+            .help("Automatic again")
+            .focusable(true)
+            .preserve_focus_on_press(true)
+            .w(24.0)
+            .h_full()
+            .center()
+            .on_press(move |s: &mut App| s.unfix(side))
+            .child(icon(&PADLOCK, 13.0).color(on_accent()).a11y_hidden()),
+    )
+}
+
 /// What is drawn over the paper while it is written on: the frames of the picked parts, the selection,
 /// the caret, and the layer that takes the presses. `z` is the scale of the paper, whose corner is at
 /// `x0`, `y0`.
@@ -734,6 +823,18 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
                 }),
         );
     }
+    // The measures of the part, on the other side of the paper.
+    if let (Some(spot), false) = (s.desk.spots.get(s.line_at), several) {
+        let (a, b) = if s.desk.lying {
+            let (x, y) = (at(spot.0.start as f32, 0.0).0, y0 + h + 6.0);
+            ((x, y), (x + TAG_W + 6.0, y))
+        } else {
+            let (x, y) = (x0 - TAG_W - 10.0, at(0.0, (spot.1.start + spot.1.end) as f32 / 2.0).1);
+            ((x, y - TAG_H - 2.0), (x, y + 2.0))
+        };
+        out.push(measure_tag(s, Measure::Width, a.0, a.1));
+        out.push(measure_tag(s, Measure::Height, b.0, b.1));
+    }
     // "+" and "−" beside the line, off the paper so that they cover nothing.
     if let (Some(spot), false) = (s.desk.spots.get(row.end.saturating_sub(1)), several) {
         const APART: f32 = PLUS + 8.0;
@@ -772,7 +873,7 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
 /// How much smaller than life the printer and its paper are drawn to fit the room, and whether the
 /// paper still has to scroll. `long` is the paper out of the slit.
 fn fit(room: (f32, f32), side: Side, long: f32) -> (f32, bool) {
-    let (across, along) = if side == Side::Up { (room.0 - 2.0 * BESIDE, room.1 - 6.0) } else { (room.1 - PLUS - 12.0, room.0 - 6.0) };
+    let (across, along) = if side == Side::Up { (room.0 - 2.0 * BESIDE, room.1 - 6.0) } else { (room.1 - 2.0 * (PLUS + 8.0), room.0 - 6.0) };
     let z = (along / (FRONT + long)).min(across / (MACHINE_W - 60.0)).min(1.0);
     (z.max(LEAST), z < LEAST)
 }
@@ -801,7 +902,7 @@ fn stage(s: &App, room: (f32, f32)) -> El {
     let used = (front + full * z).min(w);
     let (cx, cy, angle) = match side {
         Side::Up => (w / 2.0, h - case_h * z / 2.0, 0.0),
-        Side::Right => ((w - used) / 2.0 + case_h * z / 2.0, h / 2.0 + PLUS / 2.0, FRAC_PI_2),
+        Side::Right => ((w - used) / 2.0 + case_h * z / 2.0, h / 2.0, FRAC_PI_2),
         Side::Left => ((w + used) / 2.0 - case_h * z / 2.0, h / 2.0, -FRAC_PI_2),
     };
     let coach = coach_layer(s, 1.0, -angle).map(|c| el().absolute(0.0, 0.0).size(case_w, case_h).child(c));
@@ -1022,6 +1123,7 @@ fn lower_bar(s: &App) -> El {
         bar.child(size_control(s, 56.0))
             .child(bold_control(s))
             .child(align_control(s))
+            .child(valign_control(s))
             .child(ink_choice(s, &["Black", "White"]))
             .child(font_control(s).w(124.0))
             .child(row().grow(1.0))

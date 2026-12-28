@@ -27,8 +27,48 @@ const MARGIN_X: f32 = 8.0;
 /// Room above the first and below the last line of a run of one colour, so a black band has an edge.
 const BAND_PAD: usize = 8;
 
-/// The paper is as long as it takes: only a label set along it has to fit in its width.
-pub const NO_LIMIT: usize = 1200;
+/// The longest label, in dots: 15 cm.
+pub const MAX_LENGTH: usize = 1200;
+/// The most rows a shape may count on across the paper.
+pub const NO_LIMIT: usize = MAX_LENGTH;
+
+/// The narrowest a part gets, in dots. A fixed measure is never under it either: 3 mm.
+pub const LEAST: usize = 24;
+/// White rows over and under what is in a line of a fixed height.
+const CELL_PAD: usize = 4;
+/// Letters that have to fit in a fixed height get no smaller than this, in dots.
+const LEAST_PX: f32 = 8.0;
+
+/// Where a text stands in a part taller than it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Valign {
+    Top,
+    #[default]
+    Middle,
+    Bottom,
+}
+
+impl Valign {
+    pub const ALL: [Valign; 3] = [Valign::Top, Valign::Middle, Valign::Bottom];
+
+    pub fn id(self) -> &'static str {
+        ["top", "middle", "bottom"][self as usize]
+    }
+
+    pub fn by_id(id: &str) -> Option<Valign> {
+        let id = id.trim().to_ascii_lowercase();
+        Valign::ALL.into_iter().find(|v| v.id() == id)
+    }
+
+    /// The rows left over it, of `spare` in all.
+    fn over(self, spare: usize) -> usize {
+        match self {
+            Valign::Top => 0,
+            Valign::Middle => spare / 2,
+            Valign::Bottom => spare,
+        }
+    }
+}
 
 /// Points to the dots [`TextOpts::px`] counts in, kept between the limits.
 pub fn points_to_dots(points: f32) -> f32 {
@@ -75,12 +115,19 @@ pub struct Paragraph {
     pub share: f32,
     /// The decoration round it. Paragraphs with the same one are inside it together.
     pub deco: Option<Deco>,
+    /// Its width in dots, whatever its share; the others of its row have what is left.
+    pub wide: Option<usize>,
+    /// The height of its row in dots, whatever is in it: the text gets smaller until it fits.
+    pub tall: Option<usize>,
+    /// In a row of a fixed height, letters as big as it takes, up to the width on one line.
+    pub fit: bool,
+    pub valign: Valign,
 }
 
 impl Default for Paragraph {
     fn default() -> Self {
         let o = TextOpts::default();
-        Paragraph { text: String::new(), font: o.font, px: o.px, bold: false, align: o.align, invert: false, beside: false, share: 1.0, deco: None }
+        Paragraph { text: String::new(), font: o.font, px: o.px, bold: false, align: o.align, invert: false, beside: false, share: 1.0, deco: None, wide: None, tall: None, fit: false, valign: Valign::default() }
     }
 }
 
@@ -108,6 +155,20 @@ impl Paragraph {
         if !spec.share.trim().is_empty() {
             p.share = spec.share.trim().parse().ok().filter(|s: &f32| (0.05..=20.0).contains(s)).ok_or("'share' is a number from 0.05 to 20")?;
         }
+        let measure = |said: &str, name: &str, most: usize| -> Result<Option<usize>, String> {
+            if said.trim().is_empty() {
+                return Ok(None);
+            }
+            let dots = said.trim().parse::<f32>().ok().map(|mm| (mm * super::DOTS_PER_MM as f32).round()).filter(|d| (LEAST as f32..=most as f32).contains(d));
+            dots.map(|d| Some(d as usize)).ok_or_else(|| format!("'{name}' goes from {} to {}", LEAST / super::DOTS_PER_MM, most / super::DOTS_PER_MM))
+        };
+        p.wide = measure(&spec.width_mm, "width_mm", MAX_LENGTH)?;
+        p.tall = measure(&spec.height_mm, "height_mm", MAX_LENGTH)?;
+        // Without a size of its own, the text fills the height it is given.
+        p.fit = p.tall.is_some() && spec.size.trim().is_empty();
+        if !spec.valign.trim().is_empty() {
+            p.valign = Valign::by_id(&spec.valign).ok_or_else(|| format!("unknown valign '{}' (use top, middle or bottom)", spec.valign.trim()))?;
+        }
         Ok(p)
     }
 
@@ -130,15 +191,15 @@ impl Paragraph {
         Ok(list)
     }
 
-    /// The size, weight and strikes of the letters.
-    fn face(&self) -> (f32, FontChoice, usize) {
+    /// The size and weight of the letters, and whether they are struck again to be bold.
+    fn face(&self) -> (f32, FontChoice, bool) {
         let asked = if self.px.is_finite() { self.px.clamp(points_to_dots(MIN_POINTS), points_to_dots(MAX_POINTS)) } else { TextOpts::default().px };
         // Some have a real bold face. The others are struck again a little to the right, except
         // Bold itself, which is as heavy as it gets.
         match (self.bold, self.font.heavier()) {
-            (true, Some(heavy)) => (asked, heavy, 0),
-            (true, None) if self.font != FontChoice::Bold => (asked, self.font, ((asked / 28.0).round() as usize).clamp(1, 6)),
-            _ => (asked, self.font, 0),
+            (true, Some(heavy)) => (asked, heavy, false),
+            (true, None) if self.font != FontChoice::Bold => (asked, self.font, true),
+            _ => (asked, self.font, false),
         }
     }
 
@@ -148,25 +209,55 @@ impl Paragraph {
         Ok((words, objects.iter().map(|o| o.draw(room, tall)).collect::<Result<_, _>>()?))
     }
 
-    /// Black on white, no room above or below, the boxes of the codes and pictures in it, and where
-    /// the caret can stand.
-    fn ink(&self, width: usize, tall: usize) -> Result<(Bitmap, Vec<ObjectBox>, Vec<Stop>), String> {
-        let (asked, font, strikes) = self.face();
+    /// Black on white, no room above or below. With a `cap`, at most that many rows: the letters get
+    /// smaller, or as big as it takes when they are made to fit.
+    fn ink(&self, width: usize, tall: usize, cap: Option<usize>) -> Result<Ink, String> {
+        let (asked, font, struck) = self.face();
+        let fit = self.fit && cap.is_some();
         if self.text.trim().is_empty() {
+            let px = match cap {
+                Some(cap) if fit => (cap as f32 / 1.2).min(points_to_dots(MAX_POINTS)),
+                Some(cap) => asked.min(cap as f32 / 1.2),
+                None => asked,
+            };
             let x = match self.align {
                 Align::Left => MARGIN_X,
                 Align::Center => width as f32 / 2.0,
                 Align::Right => width as f32 - MARGIN_X,
             };
-            let stops = vec![Stop { x, h: asked * 1.2, ..Stop::default() }; self.text.chars().count() + 1];
-            return Ok((Bitmap::blank_at(width, (asked * 1.2) as usize), Vec::new(), stops));
+            let stops = vec![Stop { x, h: px * 1.2, ..Stop::default() }; self.text.chars().count() + 1];
+            return Ok(Ink { bitmap: Bitmap::blank_at(width, (px * 1.2) as usize), boxes: Vec::new(), stops, px });
         }
         // Pictograms are characters of the line: same size, same alignment, same band.
-        let (words, objects) = self.words(width.saturating_sub(2 * (MARGIN_X as usize + text::OBJECT_GAP)), tall)?;
-        let px = fit_words(&words, font, asked, width as f32 - 2.0 * MARGIN_X, &objects)?;
+        let (words, objects) = self.words(width.saturating_sub(2 * (MARGIN_X as usize + text::OBJECT_GAP)), cap.map_or(tall, |c| tall.min(c.saturating_sub(2 * text::OBJECT_GAP).max(8))))?;
+        let room = width as f32 - 2.0 * MARGIN_X;
+        let Some(cap) = cap else {
+            let px = fit_words(&words, font, asked, room, &objects)?;
+            return self.set(width, &words, &objects, px, font, struck);
+        };
+        // On one line as long as the letters can be read; longer than that, the text wraps.
+        let line = if fit { line_px(&words, font, struck, room, &objects)? } else { None };
+        let mut px = match line {
+            Some(px) => px,
+            None => fit_words(&words, font, asked, room, &objects)?,
+        };
+        loop {
+            let ink = trimmed(self.set(width, &words, &objects, px, font, struck)?, font, px)?;
+            if ink.bitmap.height <= cap || px <= LEAST_PX {
+                return Ok(ink);
+            }
+            let over = cap as f32 / ink.bitmap.height as f32;
+            // Smaller letters that wrap less gain rows twice.
+            px = (px * if line.is_some() { over.clamp(0.4, 0.985) } else { over.sqrt().clamp(0.6, 0.97) }).max(LEAST_PX);
+        }
+    }
+
+    /// The words set in letters of `px`.
+    fn set(&self, width: usize, words: &str, objects: &[Drawn], px: f32, font: FontChoice, struck: bool) -> Result<Ink, String> {
         let opts = TextOpts { px, font, align: self.align, margin_x: MARGIN_X, margin_y: 0.0, ..TextOpts::default() };
-        let (once, boxes) = text::flow(width, &words, opts, &objects)?;
-        let stops = text::stops(width, &words, opts, &objects)?;
+        let (once, boxes) = text::flow(width, words, opts, objects)?;
+        let stops = text::stops(width, words, opts, objects)?;
+        let strikes = strikes(struck, px);
         let mut out = once.clone();
         for dx in 1..=strikes {
             draw::or_at(&mut out, &once, dx as i32, 0);
@@ -175,7 +266,7 @@ impl Paragraph {
         for &(x, y, w, h) in boxes.iter().filter(|_| strikes > 0) {
             copy_box(&mut out, &once, (x, y, w, h), 0, 0);
         }
-        Ok((out, boxes, stops))
+        Ok(Ink { bitmap: out, boxes, stops, px })
     }
 
     /// The width it takes when no line has to wrap.
@@ -183,10 +274,69 @@ impl Paragraph {
         if self.text.trim().is_empty() {
             return Ok(0);
         }
-        let (asked, font, strikes) = self.face();
-        let (words, objects) = self.words(WIDTH_DOTS, tall)?;
-        Ok(text::widest_line(&words, font, asked, &objects)?.ceil() as usize + 2 * MARGIN_X as usize + strikes + 1)
+        let (asked, font, struck) = self.face();
+        let cap = self.tall.map(|t| t.saturating_sub(2 * CELL_PAD).max(LEAST_PX as usize));
+        let (words, objects) = self.words(WIDTH_DOTS, cap.map_or(tall, |c| tall.min(c.saturating_sub(2 * text::OBJECT_GAP).max(8))))?;
+        let wide = |px: f32| Ok::<usize, String>(text::widest_line(&words, font, px, &objects)?.ceil() as usize + 2 * MARGIN_X as usize + strikes(struck, px) + 1);
+        let Some(cap) = cap else { return wide(asked) };
+        let mut px = if self.fit { points_to_dots(MAX_POINTS) } else { asked };
+        loop {
+            let need = wide(px)?;
+            let high = trimmed(self.set(need, &words, &objects, px, font, struck)?, font, px)?.bitmap.height;
+            if high <= cap || px <= LEAST_PX {
+                return Ok(need);
+            }
+            px = (px * (cap as f32 / high as f32).clamp(0.4, 0.985)).max(LEAST_PX);
+        }
     }
+}
+
+/// A paragraph drawn: its dots, the boxes of the codes and pictures in it, where the caret can stand,
+/// and the size its letters came out at.
+struct Ink {
+    bitmap: Bitmap,
+    boxes: Vec<ObjectBox>,
+    stops: Vec<Stop>,
+    px: f32,
+}
+
+/// How many times letters with no bold face are struck again.
+fn strikes(struck: bool, px: f32) -> usize {
+    if struck { ((px / 28.0).round() as usize).clamp(1, 6) } else { 0 }
+}
+
+/// The biggest letters that keep every line of the text on one line, or `None` when they would be too
+/// small to read.
+fn line_px(words: &str, font: FontChoice, struck: bool, room: f32, objects: &[Drawn]) -> Result<Option<f32>, String> {
+    let fits = |px: f32| Ok::<bool, String>(text::widest_line(words, font, px, objects)? + strikes(struck, px) as f32 <= room);
+    let (mut low, mut high) = (points_to_dots(MIN_POINTS), points_to_dots(MAX_POINTS));
+    if fits(high)? {
+        return Ok(Some(high));
+    }
+    if !fits(low)? {
+        return Ok(None);
+    }
+    for _ in 0..12 {
+        let middle = (low + high) / 2.0;
+        if fits(middle)? { low = middle } else { high = middle }
+    }
+    Ok(Some(low))
+}
+
+/// Without the blank rows a typeface keeps over its tall letters and under its low ones, so that letters
+/// made to fit a height fill it. Room for a "g" stays when there is none, or typing one would move the line.
+fn trimmed(ink: Ink, font: FontChoice, px: f32) -> Result<Ink, String> {
+    let sample = TextOpts { px, font, margin_x: MARGIN_X, margin_y: 0.0, ..TextOpts::default() };
+    let sample = text::flow((px * 4.0) as usize + 40, "ljg", sample, &[])?.0;
+    let blank = |b: &Bitmap| draw::ink_box(b).map(|(_, y0, _, y1)| (y0, b.height - 1 - y1));
+    let (Some(usual), Some(own)) = (blank(&sample), blank(&ink.bitmap)) else { return Ok(ink) };
+    let (top, bottom) = (usual.0.min(own.0), usual.1.min(own.1));
+    Ok(Ink {
+        bitmap: draw::slice(&ink.bitmap, top, ink.bitmap.height - bottom),
+        boxes: ink.boxes.into_iter().map(|(x, y, w, h)| (x, y.saturating_sub(top), w, h)).collect(),
+        stops: ink.stops.into_iter().map(|s| Stop { y: s.y - top as f32, ..s }).collect(),
+        px: ink.px,
+    })
 }
 
 /// Put a box of `src` on `dst`, moved by `dx`, `dy`, white dots included.
@@ -237,8 +387,9 @@ pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
     Ok(paragraphs_mapped(width, list, NO_LIMIT)?.0)
 }
 
-/// Where a paragraph landed: its columns, its rows, and where the caret can stand in it.
-pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>);
+/// Where a paragraph landed: its columns, its rows, where the caret can stand in it, and the size its
+/// letters came out at, in dots.
+pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>, f32);
 
 /// The rows of a list: the paragraphs that stand side by side.
 pub fn rows_of(list: &[Paragraph]) -> Vec<Range<usize>> {
@@ -252,15 +403,30 @@ pub fn rows_of(list: &[Paragraph]) -> Vec<Range<usize>> {
     rows
 }
 
-/// The columns of each paragraph of one row, by their shares of it.
+/// How much of what is left of its row a paragraph takes.
+fn share(p: &Paragraph) -> f32 {
+    if p.share.is_finite() { p.share.clamp(0.05, 20.0) } else { 1.0 }
+}
+
+/// The columns of each paragraph of one row: the fixed ones first, and the others by their shares of
+/// what is left. When every one is fixed, the end of the row may stay empty.
 fn columns(row: &[Paragraph], width: usize) -> Vec<(usize, usize)> {
-    let share = |p: &Paragraph| if p.share.is_finite() { p.share.clamp(0.05, 20.0) } else { 1.0 };
-    let all: f32 = row.iter().map(share).sum();
-    let (mut at, mut from) = (0.0, 0);
+    let free = row.iter().filter(|p| p.wide.is_none()).count();
+    let all: f32 = row.iter().filter(|p| p.wide.is_none()).map(share).sum();
+    let fixed: usize = row.iter().filter_map(|p| p.wide).sum();
+    // Too much is fixed: they all get narrower alike, and the others keep room for a letter.
+    let most = width.saturating_sub(free * LEAST);
+    let squeeze = if fixed > most { most as f32 / fixed as f32 } else { 1.0 };
+    let rest = width as f32 - fixed as f32 * squeeze;
+    let (mut set, mut shares, mut from) = (0.0, 0.0, 0);
     let mut out = Vec::with_capacity(row.len());
     for (i, p) in row.iter().enumerate() {
-        at += share(p);
-        let to = if i + 1 == row.len() { width } else { (at / all * width as f32).round() as usize };
+        match p.wide {
+            Some(w) => set += w as f32 * squeeze,
+            None => shares += share(p),
+        }
+        let left = if free > 0 { shares / all * rest } else { 0.0 };
+        let to = if i + 1 == row.len() && free > 0 { width } else { ((set + left).round() as usize).min(width) };
         out.push((from, to.max(from)));
         from = to.max(from);
     }
@@ -304,6 +470,9 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         })
         .collect();
 
+    // The rows of a fixed height: the tallest that is asked for in each.
+    let tall_of: Vec<Option<usize>> = rows.iter().map(|r| list[r.clone()].iter().filter_map(|p| p.tall).max().map(|t| t.max(LEAST))).collect();
+
     // Room above and below each row. A run of one colour has it only at its ends.
     let tone = |r: usize| {
         let row = rows.get(r)?.clone();
@@ -313,92 +482,140 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     };
     let edge = |r: usize, other: Option<usize>| {
         let (mine, theirs) = (tone(r), other.and_then(tone));
-        if mine.is_none() || mine != theirs { BAND_PAD } else { 0 }
+        if tall_of[r].is_some() {
+            CELL_PAD
+        } else if mine.is_none() || mine != theirs {
+            BAND_PAD
+        } else {
+            0
+        }
     };
     let bare: Vec<(usize, usize)> = (0..rows.len()).map(|r| (edge(r, r.checked_sub(1)), edge(r, Some(r + 1)))).collect();
 
-    // The ends of a shape take more of the line the taller it is, and it is as tall as the text that is
-    // left room for. A frame has the room it has: its letters get smaller until they fit. So the text is
-    // set again until both agree.
-    let mut tries: Vec<(usize, f32)> = vec![(0, 1.0); groups.len()];
-    let (mut text_cells, mut inks, mut content, mut held);
-    let mut round = 0;
-    loop {
-        // The columns left to the text: inside a decoration, its part of the room the shape leaves.
-        text_cells = (0..list.len())
-            .map(|i| {
-                let Some(n) = inside[i] else { return cells[i] };
-                let g = &groups[n];
-                let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
-                let along = |x: usize| a + (x - g.x.0) * (b - a) / (g.x.1 - g.x.0).max(1);
-                (along(cells[i].0), along(cells[i].1))
-            })
-            .collect::<Vec<(usize, usize)>>();
-        inks = Vec::with_capacity(list.len());
-        for (i, (x0, x1)) in text_cells.iter().enumerate() {
-            // Too thin for a single letter: the layout would run off its part.
-            let wide = (x1 - x0).max(24);
-            let scale = inside[i].map_or(1.0, |n| tries[n].1);
-            inks.push(if scale < 1.0 { Paragraph { px: list[i].px * scale, ..list[i].clone() }.ink(wide, tall)? } else { list[i].ink(wide, tall)? });
-        }
-        content = rows.iter().map(|r| r.clone().map(|i| inks[i].0.height).max().unwrap_or(0)).collect::<Vec<usize>>();
-        held = groups
-            .iter()
-            .map(|g| {
-                let (first, last) = (g.rows.start, g.rows.end - 1);
-                g.rows.clone().map(|r| content[r] + (if r > first { bare[r].0 } else { 0 }) + (if r < last { bare[r].1 } else { 0 })).sum::<usize>()
-            })
-            .collect::<Vec<_>>();
-        let mut again = false;
-        for (n, g) in groups.iter().enumerate() {
-            let (shape, room) = (g.deco.shape, (g.x.1 - g.x.0).max(8));
-            match shape.rows_free(room, tall, g.deco.thick) {
-                Some(free) => {
-                    if held[n] > free && tries[n].1 > 0.2 {
-                        tries[n].1 *= (free as f32 / held[n] as f32).sqrt().clamp(0.7, 0.96);
-                        again = true;
-                    }
+    // What is in a row of a fixed height gets smaller until it all fits, with the shape round it.
+    let mut caps: Vec<Option<usize>> = tall_of.iter().map(|t| t.map(|t| t - 2 * CELL_PAD)).collect();
+    let mut turns = 0;
+    let (text_cells, inks, mut content, mut above, mut below, fits) = loop {
+        // The ends of a shape take more of the line the taller it is, and it is as tall as the text that is
+        // left room for. A frame has the room it has: its letters get smaller until they fit. So the text is
+        // set again until both agree.
+        let mut tries: Vec<(usize, f32)> = vec![(0, 1.0); groups.len()];
+        let (mut text_cells, mut inks, mut content, mut held);
+        let mut round = 0;
+        loop {
+            // The columns left to the text: inside a decoration, its part of the room the shape leaves.
+            text_cells = (0..list.len())
+                .map(|i| {
+                    let Some(n) = inside[i] else { return cells[i] };
+                    let g = &groups[n];
+                    let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+                    let along = |x: usize| a + (x - g.x.0) * (b - a) / (g.x.1 - g.x.0).max(1);
+                    (along(cells[i].0), along(cells[i].1))
+                })
+                .collect::<Vec<(usize, usize)>>();
+            inks = Vec::with_capacity(list.len());
+            for (i, (x0, x1)) in text_cells.iter().enumerate() {
+                // Too thin for a single letter: the layout would run off its part.
+                let wide = (x1 - x0).max(24);
+                let scale = inside[i].map_or(1.0, |n| tries[n].1);
+                let cap = caps[row_at(i)].map(|c| ((c as f32 * scale) as usize).max(1));
+                inks.push(if scale < 1.0 { Paragraph { px: list[i].px * scale, ..list[i].clone() }.ink(wide, tall, cap)? } else { list[i].ink(wide, tall, cap)? });
+            }
+            content = rows.iter().map(|r| r.clone().map(|i| inks[i].bitmap.height).max().unwrap_or(0)).collect::<Vec<usize>>();
+            // A row in the middle of a shape is as tall as it was fixed; the first and the last share their
+            // height with the edge of the shape, further down.
+            for r in 0..rows.len() {
+                if let Some(t) = tall_of[r].filter(|_| groups.iter().any(|g| r > g.rows.start && r + 1 < g.rows.end)) {
+                    content[r] = content[r].max(t - 2 * CELL_PAD);
                 }
-                None => {
-                    let h = shape.fit(8, held[n], room, tall, g.deco.thick).h;
-                    if h > tries[n].0 + 1 && round < 8 {
-                        tries[n].0 = h;
-                        again = true;
+            }
+            held = groups
+                .iter()
+                .map(|g| {
+                    let (first, last) = (g.rows.start, g.rows.end - 1);
+                    g.rows.clone().map(|r| content[r] + (if r > first { bare[r].0 } else { 0 }) + (if r < last { bare[r].1 } else { 0 })).sum::<usize>()
+                })
+                .collect::<Vec<_>>();
+            let mut again = false;
+            for (n, g) in groups.iter().enumerate() {
+                let (shape, room) = (g.deco.shape, (g.x.1 - g.x.0).max(8));
+                match shape.rows_free(room, tall, g.deco.thick) {
+                    Some(free) => {
+                        if held[n] > free && tries[n].1 > 0.2 {
+                            tries[n].1 *= (free as f32 / held[n] as f32).sqrt().clamp(0.7, 0.96);
+                            again = true;
+                        }
+                    }
+                    None => {
+                        let h = shape.fit(8, held[n], room, tall, g.deco.thick).h;
+                        if h > tries[n].0 + 1 && round < 8 {
+                            tries[n].0 = h;
+                            again = true;
+                        }
                     }
                 }
             }
+            round += 1;
+            if !again || round > 40 {
+                break;
+            }
         }
-        round += 1;
-        if !again || round > 40 {
-            break;
-        }
-    }
-    let mut above: Vec<usize> = bare.iter().map(|b| b.0).collect();
-    let mut below: Vec<usize> = bare.iter().map(|b| b.1).collect();
+        let mut above: Vec<usize> = bare.iter().map(|b| b.0).collect();
+        let mut below: Vec<usize> = bare.iter().map(|b| b.1).collect();
 
-    // Each decoration takes the size of its text, and pushes the rows round it apart.
-    let mut fits: Vec<(Fit, usize)> = Vec::with_capacity(groups.len());
-    for (n, g) in groups.iter().enumerate() {
-        let (first, last) = (g.rows.start, g.rows.end - 1);
-        let mut span: Option<(usize, usize)> = None;
-        for i in (0..list.len()).filter(|i| inside[*i] == Some(n)) {
-            if let Some((x0, _, x1, _)) = draw::ink_box(&inks[i].0) {
-                let (a, b) = (text_cells[i].0 + x0, text_cells[i].0 + x1 + 1);
-                span = Some(span.map_or((a, b), |(s, e)| (s.min(a), e.max(b))));
+        // Each decoration takes the size of its text, and pushes the rows round it apart.
+        let mut fits: Vec<(Fit, usize)> = Vec::with_capacity(groups.len());
+        for (n, g) in groups.iter().enumerate() {
+            let (first, last) = (g.rows.start, g.rows.end - 1);
+            let mut span: Option<(usize, usize)> = None;
+            for i in (0..list.len()).filter(|i| inside[*i] == Some(n)) {
+                if let Some((x0, _, x1, _)) = draw::ink_box(&inks[i].bitmap) {
+                    let (a, b) = (text_cells[i].0 + x0, text_cells[i].0 + x1 + 1);
+                    span = Some(span.map_or((a, b), |(s, e)| (s.min(a), e.max(b))));
+                }
+            }
+            let (a, b) = span.unwrap_or_else(|| {
+                let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+                ((a + b) / 2 - ((b - a) / 2).min(12), (a + b) / 2 + 12)
+            });
+            let room = g.x.1 - g.x.0;
+            let fit = g.deco.shape.fit(b - a, held[n], room.max(8), tall, g.deco.thick);
+            // Round its text, without leaving its own part of the ticket.
+            let (left, right) = g.deco.shape.room(0, fit.w, fit.h, tall, g.deco.thick);
+            let x = ((a + b) / 2).saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
+            let gap = |r: usize| if tall_of[r].is_some() { 0 } else { DECO_GAP };
+            above[first] = above[first].max(fit.above + gap(first));
+            below[last] = below[last].max(fit.below + gap(last));
+            fits.push((fit, x));
+        }
+        let mut tight = false;
+        for r in 0..rows.len() {
+            let (Some(t), Some(cap)) = (tall_of[r], caps[r]) else { continue };
+            let over = (above[r] + content[r] + below[r]).saturating_sub(t);
+            if over > 0 && cap > LEAST_PX as usize {
+                caps[r] = Some(cap.saturating_sub(over).max(LEAST_PX as usize));
+                tight = true;
             }
         }
-        let (a, b) = span.unwrap_or_else(|| {
-            let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
-            ((a + b) / 2 - ((b - a) / 2).min(12), (a + b) / 2 + 12)
-        });
-        let room = g.x.1 - g.x.0;
-        let fit = g.deco.shape.fit(b - a, held[n], room.max(8), tall, g.deco.thick);
-        // Round its text, without leaving its own part of the ticket.
-        let (left, right) = g.deco.shape.room(0, fit.w, fit.h, tall, g.deco.thick);
-        let x = ((a + b) / 2).saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
-        above[first] = above[first].max(fit.above + DECO_GAP);
-        below[last] = below[last].max(fit.below + DECO_GAP);
-        fits.push((fit, x));
+        turns += 1;
+        if !tight || turns > 24 {
+            break (text_cells, inks, content, above, below, fits);
+        }
+    };
+    // The rows left of a fixed height go over or under what is in it.
+    for r in 0..rows.len() {
+        let Some(spare) = tall_of[r].map(|t| t.saturating_sub(above[r] + content[r] + below[r])) else { continue };
+        let Some(g) = groups.iter().find(|g| g.rows.contains(&r)) else {
+            content[r] += spare;
+            continue;
+        };
+        let over = match (r == g.rows.start, r + 1 == g.rows.end) {
+            (true, true) => list[rows[r].start].valign.over(spare),
+            (true, false) => spare,
+            _ => 0,
+        };
+        above[r] += over;
+        below[r] += spare - over;
     }
 
     let mut tops = Vec::with_capacity(rows.len());
@@ -407,16 +624,25 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         tops.push(height);
         height += above[r] + content[r] + below[r];
     }
+    // The first row of each text. One with no shape round it has the whole of a fixed height.
+    let top_of = |i: usize| {
+        let (r, h) = (row_at(i), inks[i].bitmap.height);
+        if tall_of[r].is_some() && inside[i].is_none() {
+            let all = above[r] + content[r] + below[r];
+            return tops[r] + CELL_PAD + list[i].valign.over(all.saturating_sub(2 * CELL_PAD + h));
+        }
+        tops[r] + above[r] + list[i].valign.over(content[r] - h)
+    };
     let mut out = Bitmap::blank_at(width, height);
     let spots: Vec<Spot> = (0..list.len())
         .map(|i| {
             let r = row_at(i);
-            let (dx, dy) = (text_cells[i].0 as f32, (tops[r] + above[r] + (content[r] - inks[i].0.height) / 2) as f32);
-            let stops = inks[i].2.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, ..*s }).collect();
-            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops)
+            let (dx, dy) = (text_cells[i].0 as f32, top_of(i) as f32);
+            let stops = inks[i].stops.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, ..*s }).collect();
+            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops, inks[i].px)
         })
         .collect();
-    for (i, (x, y, _)) in spots.iter().enumerate() {
+    for (i, (x, y, ..)) in spots.iter().enumerate() {
         if list[i].invert && inside[i].is_none() && !x.is_empty() && !y.is_empty() {
             draw::fill_rect(&mut out, x.start, y.start, x.end - 1, y.end - 1);
         }
@@ -426,10 +652,9 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         let y = tops[r] + above[r] - fit.above;
         draw::or_at(&mut out, &shape::draw(g.deco.shape, fit.w, fit.h, g.deco.filled, g.deco.thick)?, *x as i32, y as i32);
     }
-    for (i, (ink, boxes, _)) in inks.iter().enumerate() {
-        let r = row_at(i);
+    for (i, Ink { bitmap: ink, boxes, .. }) in inks.iter().enumerate() {
         let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.dark());
-        let (dx, dy) = (text_cells[i].0, tops[r] + above[r] + (content[r] - ink.height) / 2);
+        let (dx, dy) = (text_cells[i].0, top_of(i));
         for y in 0..ink.height {
             for x in (0..ink.width).filter(|x| ink.get(*x, y)) {
                 draw::put(&mut out, (x + dx) as i32, (y + dy) as i32, !dark);
@@ -456,15 +681,35 @@ pub fn sheet(list: &[Paragraph]) -> Result<(Bitmap, Vec<Spot>), String> {
 /// The spots moved by `dx`, `dy`.
 fn moved(spots: Vec<Spot>, dx: usize, dy: usize) -> Vec<Spot> {
     let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, ..s };
-    spots.into_iter().map(|(x, y, stops)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect())).collect()
+    spots.into_iter().map(|(x, y, stops, px)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect(), px)).collect()
 }
 
 /// White rows between a decoration and what is above and below it.
 const DECO_GAP: usize = 6;
 
-/// The shortest and the longest label printed along the paper, in dots: 1 cm and 30 cm.
+/// The shortest label printed along the paper, in dots: 1 cm.
 pub const MIN_LENGTH: usize = 80;
-pub const MAX_LENGTH: usize = 2400;
+
+/// Why a label past [`MAX_LENGTH`] is not printed: cutting it without a word would lose part of it.
+fn too_long(dots: usize) -> String {
+    let mm = |dots: usize| dots.div_ceil(super::DOTS_PER_MM);
+    format!("this label is {} mm long and the longest is {} mm: take something out, or make it smaller", mm(dots), mm(MAX_LENGTH))
+}
+
+/// Refuse a label past the longest one.
+pub fn check_length(dots: usize) -> Result<(), String> {
+    if dots > MAX_LENGTH { Err(too_long(dots)) } else { Ok(()) }
+}
+
+/// The length the fixed widths of a label along the paper ask for, with a little for the parts beside
+/// them that are not fixed. 0 when no width is fixed.
+pub fn fixed_length(list: &[Paragraph]) -> usize {
+    let row = |r: Range<usize>| {
+        let fixed: usize = list[r.clone()].iter().filter_map(|p| p.wide).sum();
+        if fixed > 0 && list[r].iter().any(|p| p.wide.is_none()) { fixed + 15 * super::DOTS_PER_MM } else { fixed }
+    };
+    rows_of(list).into_iter().map(row).max().unwrap_or(0)
+}
 
 /// The paragraphs set along the paper: lines as long as the label, and the width of the roll for all
 /// of them. The label is as long as its longest line, or `length` dots; when the lines do not all
@@ -473,10 +718,14 @@ pub const MAX_LENGTH: usize = 2400;
 pub fn along(list: &[Paragraph], length: Option<usize>) -> Result<(Bitmap, Vec<Spot>), String> {
     let mut scale = 1.0_f32;
     loop {
-        let smaller: Vec<Paragraph> = list.iter().map(|p| Paragraph { px: p.px * scale, ..p.clone() }).collect();
+        let smaller: Vec<Paragraph> = list.iter().map(|p| Paragraph { px: p.px * scale, tall: p.tall.map(|t| (t as f32 * scale) as usize), ..p.clone() }).collect();
         let long = match length {
             Some(l) => l,
-            None => natural_length(&smaller)?,
+            None => {
+                let fixed = |r: Range<usize>| list[r].iter().filter_map(|p| p.wide).sum::<usize>();
+                check_length(rows_of(list).into_iter().map(fixed).max().unwrap_or(0))?;
+                natural_length(&smaller)?
+            }
         };
         let (drawn, spots) = paragraphs_mapped(long.clamp(MIN_LENGTH, MAX_LENGTH), &smaller, WIDTH_DOTS - 2 * BAND_PAD)?;
         if drawn.height <= WIDTH_DOTS {
@@ -496,15 +745,21 @@ fn natural_length(list: &[Paragraph]) -> Result<usize, String> {
     let mut long = MIN_LENGTH;
     for row in rows_of(list) {
         let row = &list[row];
-        let all: usize = columns(row, 10_000).last().map_or(1, |c| c.1);
-        for (p, (x0, x1)) in row.iter().zip(columns(row, 10_000)) {
-            let mut need = p.natural_width(WIDTH_DOTS - 2 * BAND_PAD)?;
+        let all: f32 = row.iter().filter(|p| p.wide.is_none()).map(share).sum();
+        let (mut fixed, mut free) = (0, 0);
+        for p in row {
+            if let Some(w) = p.wide {
+                fixed += w;
+                continue;
+            }
+            let mut need = p.natural_width(WIDTH_DOTS - 2 * BAND_PAD)?.max(LEAST);
             if let Some(d) = p.deco {
                 need = d.shape.width_for(need, WIDTH_DOTS - 2 * BAND_PAD, d.thick);
             }
             // Rounding a share must not cost a word its line.
-            long = long.max((need * all).div_ceil((x1 - x0).max(1)) + 2);
+            free = free.max((need as f32 * all / share(p)).ceil() as usize + 2);
         }
+        long = long.max(fixed + free);
     }
     Ok(long)
 }
@@ -789,5 +1044,81 @@ mod tests {
             assert_eq!(size_by_name(bad), None, "{bad}");
         }
         assert!((dots_to_points(points_to_dots(20.0)) - 20.0).abs() < 0.001);
+    }
+
+    fn heights(list: &[Paragraph]) -> Vec<usize> {
+        sheet(list).unwrap().1.iter().map(|s| s.1.len()).collect()
+    }
+
+    #[test]
+    fn a_fixed_width_leaves_the_rest_to_the_others() {
+        let wide = |w: usize| Paragraph { wide: Some(w), beside: true, ..Paragraph::new("a") };
+        let free = |share: f32| Paragraph { beside: true, ..part("b", share) };
+        assert_eq!(columns(&[wide(240), free(1.0)], 384), [(0, 240), (240, 384)]);
+        assert_eq!(columns(&[free(1.0), wide(160), free(1.0)], 384), [(0, 112), (112, 272), (272, 384)]);
+        assert_eq!(columns(&[wide(100), wide(80)], 384), [(0, 100), (100, 180)], "the end stays empty");
+        let tight = columns(&[wide(384), wide(384), free(1.0)], 384);
+        assert_eq!((tight[0], tight[2]), ((0, 180), (360, 384)), "there is always room for a letter");
+    }
+
+    #[test]
+    fn a_fixed_height_is_kept_and_the_letters_fill_it() {
+        let cell = |text: &str, tall: usize| Paragraph { tall: Some(tall), fit: true, ..Paragraph::new(text) };
+        for (text, tall) in [("Sal", 80), ("Sal", 160), ("Orégãos", 160), ("", 120), ("a long line of words that has to get smaller", 48), ("two\nlines", 160)] {
+            assert_eq!(heights(&[cell(text, tall)]), [tall], "{text}");
+        }
+        let px = |p: Paragraph| sheet(&[p]).unwrap().1[0].3;
+        assert!(px(cell("Sal", 160)) > 1.5 * px(cell("Sal", 80)), "they grow with the height");
+        assert!(px(cell("Orégãos e canela", 160)) < px(cell("Sal", 160)), "until the width stops them");
+        // The ink reaches near both ends of the part: nothing is lost to blank rows.
+        let (b, _) = sheet(&[cell("lg", 160)]).unwrap();
+        let (_, top, _, bottom) = draw::ink_box(&b).unwrap();
+        assert!(top < 16 && bottom > 142, "{top}..{bottom}");
+        // A size chosen by hand is kept while it fits, and gets smaller when it does not.
+        let by_hand = |points: f32, tall: usize| Paragraph { fit: false, px: points_to_dots(points), ..cell("Sal", tall) };
+        assert_eq!(px(by_hand(12.0, 160)), points_to_dots(12.0));
+        assert!(px(by_hand(60.0, 80)) < points_to_dots(60.0));
+        assert_eq!(heights(&[by_hand(60.0, 80)]), [80]);
+    }
+
+    #[test]
+    fn text_stands_at_the_top_the_middle_or_the_bottom_of_its_part() {
+        let at = |valign| {
+            let p = Paragraph { tall: Some(200), valign, ..Paragraph::new("Sal") };
+            draw::ink_box(&sheet(&[p]).unwrap().0).unwrap().1
+        };
+        let (top, middle, bottom) = (at(Valign::Top), at(Valign::Middle), at(Valign::Bottom));
+        assert!(top < 20 && middle > top + 50 && bottom > middle + 50, "{top} {middle} {bottom}");
+        // Beside a taller part it moves too, with nothing fixed.
+        let big = Paragraph { px: 150.0, ..Paragraph::new("A") };
+        let small = |valign| Paragraph { beside: true, valign, ..Paragraph::new("b") };
+        let y = |valign| sheet(&[big.clone(), small(valign)]).unwrap().1[1].2[0].y;
+        assert!(y(Valign::Top) < y(Valign::Middle) && y(Valign::Middle) < y(Valign::Bottom));
+    }
+
+    #[test]
+    fn a_shape_fits_in_a_fixed_height_with_its_text() {
+        for shape in [shape::Shape::named("ticket"), shape::Shape::named("cookie"), shape::Shape::named("art-nouveau")] {
+            let deco = Some(Deco { id: 1, shape, filled: false, thick: 4 });
+            let p = Paragraph { tall: Some(160), fit: true, deco, ..Paragraph::new("Sal") };
+            assert_eq!(heights(&[p]), [160], "{}", shape.id());
+        }
+    }
+
+    #[test]
+    fn along_the_paper_a_fixed_width_is_the_length() {
+        let p = Paragraph { wide: Some(480), ..Paragraph::new("Canela") };
+        let (b, spots) = along(&[p.clone()], None).unwrap();
+        assert_eq!((b.width, b.height, spots[0].0.clone()), (480, WIDTH_DOTS, 0..480));
+        let more = [p.clone(), Paragraph { beside: true, ..Paragraph::new("e mais") }];
+        assert!(along(&more, None).unwrap().0.width > 480);
+        let long = Paragraph { wide: Some(MAX_LENGTH), ..p.clone() };
+        assert_eq!(along(&[long.clone()], None).unwrap().0.width, 1200);
+        let over = along(&[long, Paragraph { beside: true, ..p }], None).unwrap_err();
+        assert!(over.contains("210 mm") && over.contains("150 mm"), "{over}");
+        // The height is the width of the roll at most, and the letters fill it.
+        let tall = Paragraph { tall: Some(WIDTH_DOTS), fit: true, ..Paragraph::new("Sal") };
+        let (b, spots) = along(&[tall], None).unwrap();
+        assert_eq!((b.height, spots[0].1.len()), (WIDTH_DOTS, WIDTH_DOTS));
     }
 }

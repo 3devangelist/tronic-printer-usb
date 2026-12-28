@@ -5,12 +5,12 @@ use rune::TextEdit;
 
 use super::App;
 use crate::render::attach::{self, QrAttach, QrData, QrPlace, QrSize, WifiSecurity};
-use crate::render::rich::{self, Paragraph, Spot};
+use crate::render::rich::{self, Paragraph, Spot, Valign};
 use crate::render::shape::{Deco, Shape};
 use crate::render::svg::{self, Piece};
 use crate::render::{Align, Fields, FontChoice, Region, TextOpts, Theme, themed_mapped};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
-use crate::settings::{PresetLine, PresetPart, PresetQr};
+use crate::settings::{PresetCell, PresetLine, PresetPart, PresetQr};
 
 /// How the letters of a line look: what the type controls of the window show and change.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,12 +22,16 @@ pub struct Pen {
     pub align: Align,
     /// White on black.
     pub invert: bool,
+    /// Where it stands in a part taller than it.
+    pub valign: Valign,
+    /// On a line of a fixed height, letters as big as it takes: nobody chose their size.
+    pub fit: bool,
 }
 
 impl Pen {
     /// The look a fresh line takes from the settings of the sheet.
     pub fn of(o: &TextOpts) -> Pen {
-        Pen { font: o.font, px: o.px, bold: false, align: o.align, invert: o.invert }
+        Pen { font: o.font, px: o.px, bold: false, align: o.align, invert: o.invert, valign: Valign::default(), fit: false }
     }
 
     /// The letter size in whole points, as the window says it.
@@ -64,6 +68,11 @@ pub struct Line {
     pub share: f32,
     /// The decoration round it, and round the others with the same number.
     pub deco: Option<Deco>,
+    /// Its fixed width and the fixed height of its row, in dots.
+    pub wide: Option<u16>,
+    pub tall: Option<u16>,
+    /// It came with the fixed width of the part beside it, to take the rest of the paper.
+    pub filler: bool,
 }
 
 /// What stands for a pictogram in a line's box: the window draws the picture before it.
@@ -75,7 +84,7 @@ impl Line {
         let mut text = TextEdit::new("");
         write_words(&mut text, words);
         text.clear_history();
-        Line { text, pen, picked: false, beside: false, share: 1.0, deco: None }
+        Line { text, pen, picked: false, beside: false, share: 1.0, deco: None, wide: None, tall: None, filler: false }
     }
 
     /// What is written, with pictograms by name.
@@ -94,7 +103,12 @@ impl Line {
 
     /// An empty line that looks the same and has the same place in its row.
     pub fn like(&self) -> Line {
-        Line { text: TextEdit::new(""), pen: self.pen, picked: false, beside: self.beside, share: self.share, deco: self.deco }
+        Line { text: TextEdit::new(""), pen: self.pen, picked: false, beside: self.beside, share: self.share, deco: self.deco, wide: self.wide, tall: self.tall, filler: self.filler }
+    }
+
+    /// Something about its measures was chosen, and has to be saved.
+    fn is_measured(&self) -> bool {
+        self.wide.is_some() || self.tall.is_some() || self.filler || self.pen.valign != Valign::default()
     }
 
     /// Type words at the caret, with pictograms by name.
@@ -117,7 +131,7 @@ impl Line {
     }
 
     pub fn paragraph(&self) -> Paragraph {
-        Paragraph { beside: self.beside, share: self.share, deco: self.deco, ..paragraph(self.words(), self.pen) }
+        Paragraph { beside: self.beside, share: self.share, deco: self.deco, wide: self.wide.map(usize::from), tall: self.tall.map(usize::from), ..paragraph(self.words(), self.pen) }
     }
 }
 
@@ -132,8 +146,8 @@ fn write_words(edit: &mut TextEdit, words: &str) {
 }
 
 fn paragraph(text: String, pen: Pen) -> Paragraph {
-    let Pen { font, px, bold, align, invert } = pen;
-    Paragraph { text, font, px, bold, align, invert, ..Paragraph::default() }
+    let Pen { font, px, bold, align, invert, valign, fit } = pen;
+    Paragraph { text, font, px, bold, align, invert, valign, fit, ..Paragraph::default() }
 }
 
 /// A text as the lines of the sheet: always at least one, and never more than a ticket takes. The
@@ -337,6 +351,7 @@ impl App {
     /// Choose a line: its text can be typed and the type controls show and change its look.
     pub fn pick_line(&mut self, index: usize) {
         self.sync_lines();
+        self.stop_measuring();
         self.line_at = index.min(self.lines.len().saturating_sub(1));
         for (i, line) in self.lines.iter_mut().enumerate() {
             line.picked = i == self.line_at;
@@ -539,10 +554,17 @@ impl App {
                 bold: l.pen.bold,
                 align: l.pen.align.id().into(),
                 invert: l.pen.invert,
-                part: (l.beside || l.share != 1.0 || l.deco.is_some()).then(|| PresetPart {
+                part: (l.beside || l.share != 1.0 || l.deco.is_some() || l.is_measured()).then(|| PresetPart {
                     beside: l.beside,
                     share: l.share.to_bits(),
                     deco: l.deco.map(|d| (d.id, d.shape.id().to_string(), d.filled, d.thick)),
+                    cell: l.is_measured().then(|| PresetCell {
+                        wide: l.wide.unwrap_or(0),
+                        tall: l.tall.unwrap_or(0),
+                        fit: l.pen.fit,
+                        valign: l.pen.valign.id().into(),
+                        filler: l.filler,
+                    }),
                 }),
             })
             .collect()
@@ -553,18 +575,25 @@ impl App {
             .iter()
             .take(rich::MAX_PARAGRAPHS)
             .map(|p| {
+                let part = p.part.clone().unwrap_or(PresetPart { share: 1.0_f32.to_bits(), ..PresetPart::default() });
+                let cell = part.cell.unwrap_or_default();
+                let measure = |dots: u16| (dots > 0).then(|| dots.clamp(rich::LEAST as u16, rich::MAX_LENGTH as u16));
                 let pen = Pen {
                     font: FontChoice::saved(&p.font),
                     px: Some(f32::from_bits(p.px)).filter(|px| px.is_finite()).unwrap_or(self.text_opts.px),
                     bold: p.bold,
                     align: Align::by_id(&p.align).unwrap_or(Align::Left),
                     invert: p.invert,
+                    valign: Valign::by_id(&cell.valign).unwrap_or_default(),
+                    fit: cell.fit,
                 };
-                let part = p.part.clone().unwrap_or(PresetPart { share: 1.0_f32.to_bits(), ..PresetPart::default() });
                 Line {
                     beside: part.beside,
                     share: Some(f32::from_bits(part.share)).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0),
                     deco: part.deco.and_then(|(id, shape, filled, thick)| Some(Deco { id, shape: Shape::by_id(&shape)?, filled, thick })),
+                    wide: measure(cell.wide),
+                    tall: measure(cell.tall),
+                    filler: cell.filler,
                     ..Line::new(&p.text, pen)
                 }
             })
@@ -651,7 +680,7 @@ impl App {
             // A code alone: there is no line to press yet, so the whole sheet is the place to write.
             return vec![Region { key: format!("{LINE_KEY}{}", self.line_at), x0: 0, x1: WIDTH_DOTS, y0: 0, y1: height }];
         }
-        let region = |(i, (x, y, _)): (usize, &Spot)| Region { key: format!("{LINE_KEY}{i}"), x0: x.start, x1: x.end, y0: y.start, y1: y.end };
+        let region = |(i, (x, y, ..)): (usize, &Spot)| Region { key: format!("{LINE_KEY}{i}"), x0: x.start, x1: x.end, y0: y.start, y1: y.end };
         spots.iter().enumerate().map(region).collect()
     }
 

@@ -35,7 +35,9 @@ pub fn text_job(job: &Job, theme: Theme, body: &str, fields: &Fields, base: Text
             let dots = length.map(|mm| mm as usize * super::DOTS_PER_MM);
             return Ok(super::rotate_ccw(&rich::along(&list, dots)?.0));
         }
-        return Ok(rich::paragraphs_with_qr(&list, qr.as_ref())?.bitmap);
+        let out = rich::paragraphs_with_qr(&list, qr.as_ref())?.bitmap;
+        rich::check_length(out.height)?;
+        return Ok(out);
     }
     if job.lengthwise()?.is_some() {
         return Err("only paragraphs print lengthwise".into());

@@ -25,6 +25,8 @@ pub const MAX_PARTS: usize = 5;
 const MIN_SHOWN: usize = 150;
 /// How long an empty sheet turned along the paper is shown, in dots: 5 cm.
 const EMPTY_LENGTH: usize = 400;
+/// The longest label, in millimetres.
+pub const LONGEST_MM: u16 = (rich::MAX_LENGTH / render::DOTS_PER_MM) as u16;
 /// How wide a picture goes in, in millimetres.
 const PICTURE_MM: u8 = 20;
 
@@ -42,6 +44,13 @@ pub enum Panel {
     /// The settings of a ready-made ticket, on a small screen.
     Ticket,
     About,
+}
+
+/// A measure of the part being typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measure {
+    Width,
+    Height,
 }
 
 /// The page of ready-made labels.
@@ -142,6 +151,9 @@ pub struct Desk {
     pub pressed: Option<usize>,
     /// A border between two parts being dragged: the part after it, and the first part's columns.
     pub border: Option<(usize, f32)>,
+    /// The measure being typed beside the paper, and what is typed.
+    pub measuring: Option<Measure>,
+    pub measure_text: TextEdit,
     /// The code being typed for a barcode, and its kind.
     pub barcode: TextEdit,
     pub bars: CodeKind,
@@ -188,6 +200,8 @@ impl Default for Desk {
             lying: false,
             pressed: None,
             border: None,
+            measuring: None,
+            measure_text: TextEdit::new(""),
             barcode: TextEdit::new(""),
             bars: CodeKind::Code128,
             refused: None,
@@ -462,7 +476,8 @@ impl App {
             if row.clone().all(|i| self.lines[i].words().trim().is_empty()) {
                 let first = row.start;
                 self.drop_lines(|i| row.contains(&i) && i != first);
-                self.lines[first].share = 1.0;
+                let line = &mut self.lines[first];
+                (line.share, line.wide, line.tall, line.filler) = (1.0, None, None, false);
                 self.pick_line(first);
                 return;
             }
@@ -598,7 +613,7 @@ impl App {
         if !self.room_for(1) {
             return;
         }
-        let mut new = Line { text: TextEdit::new(""), beside: true, ..self.lines[at].like() };
+        let mut new = Line { text: TextEdit::new(""), beside: true, wide: None, filler: false, ..self.lines[at].like() };
         if new.pen.align == Align::Left {
             new.pen.align = Align::Right;
         }
@@ -619,7 +634,20 @@ impl App {
         if both < 60.0 {
             return;
         }
-        let left = (left + by).clamp(30.0, both - 30.0) / both;
+        let left = (left + by).clamp(30.0, both - 30.0);
+        // A fixed width changes to where the border is let go, and stays fixed.
+        let (first, second) = (self.lines[index - 1].wide.is_some(), self.lines[index].wide.is_some());
+        if first || second {
+            if first {
+                self.lines[index - 1].wide = Some(left.round() as u16);
+            }
+            if second {
+                self.lines[index].wide = Some((both - left).round() as u16);
+            }
+            self.touch();
+            return;
+        }
+        let left = left / both;
         let shares = self.lines[index - 1].share + self.lines[index].share;
         (self.lines[index - 1].share, self.lines[index].share) = (shares * left, shares * (1.0 - left));
         self.touch();
@@ -638,6 +666,160 @@ impl App {
             let other = self.row_of(row.end);
             self.lines[row.start..other.end].rotate_left(row.len());
             self.place_caret(self.line_at + other.len(), caret);
+        }
+    }
+
+    // ---- the measures of a part ------------------------------------------------------------------
+
+    /// The width or the height of the part being typed, in dots, as it is on the paper.
+    pub fn measured(&self, side: Measure) -> Option<usize> {
+        let spot = self.desk.spots.get(self.line_at)?;
+        Some(if side == Measure::Width { spot.0.len() } else { spot.1.len() })
+    }
+
+    /// The same in words: "30 mm", "12.5 mm".
+    pub fn measure_label(&self, side: Measure) -> String {
+        let mm = self.measured(side).unwrap_or(0) as f32 / render::DOTS_PER_MM as f32;
+        let tenths = (mm * 10.0).round() / 10.0;
+        if tenths.fract() == 0.0 { format!("{tenths:.0} mm") } else { format!("{tenths:.1} mm") }
+    }
+
+    /// Somebody chose this measure, so it stays whatever is written.
+    pub fn is_fixed(&self, side: Measure) -> bool {
+        let Some(line) = self.lines.get(self.line_at) else { return false };
+        match side {
+            Measure::Width => line.wide.is_some(),
+            Measure::Height => self.lines[self.row_of(self.line_at)].iter().any(|l| l.tall.is_some()),
+        }
+    }
+
+    /// A press on a measure: it becomes a box with the number selected, to write another.
+    pub fn start_measuring(&mut self, side: Measure) {
+        self.sync_lines();
+        let label = self.measure_label(side);
+        let number = label.trim_end_matches(" mm");
+        let mut text = TextEdit::new(number);
+        text.set_selection(0, number.len());
+        text.focused = true;
+        self.desk.measure_text = text;
+        self.desk.measuring = Some(side);
+        self.lines.iter_mut().for_each(|l| l.text.focused = false);
+        self.touch();
+    }
+
+    pub(super) fn stop_measuring(&mut self) {
+        self.desk.measuring = None;
+        self.desk.measure_text.focused = false;
+    }
+
+    /// Escape: the measure stays as it was, and the keys go back to the line.
+    pub fn leave_measure(&mut self) {
+        self.stop_measuring();
+        self.focus_line();
+        self.touch();
+    }
+
+    /// Enter in the box. What is not a number leaves the measure as it was.
+    pub fn measure_typed(&mut self) {
+        let Some(side) = self.desk.measuring else { return };
+        let said = self.desk.measure_text.display().0.trim().to_ascii_lowercase().replace(',', ".");
+        let mm = said.trim_end_matches("mm").trim().parse::<f32>().ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+        self.leave_measure();
+        if let Some(mm) = mm {
+            let dots = (mm * render::DOTS_PER_MM as f32).round().min(60_000.0) as usize;
+            match side {
+                Measure::Width => self.fix_width(dots),
+                Measure::Height => self.fix_height(dots),
+            }
+        }
+    }
+
+    /// Say that a measure went past what the paper has, when it did.
+    fn most(&mut self, asked: usize, most: usize) -> usize {
+        if asked > most {
+            let mm = most / render::DOTS_PER_MM;
+            self.error = Some(format!("There is room for {mm} mm here."));
+        }
+        asked.clamp(rich::LEAST, most.max(rich::LEAST))
+    }
+
+    /// Fix the width of the part being typed. Across the paper a line has 48 mm: what this part leaves goes
+    /// to the others that are not fixed, or to an empty part that appears beside it. Along the paper the
+    /// label grows instead.
+    pub fn fix_width(&mut self, dots: usize) {
+        self.sync_lines();
+        self.error = None;
+        let at = self.line_at.min(self.lines.len() - 1);
+        let row = self.row_of(at);
+        let across = !self.desk.turned;
+        let paper = if across { WIDTH_DOTS } else { rich::MAX_LENGTH };
+        let others = |s: &App| -> usize { row.clone().filter(|i| *i != at).map(|i| s.lines[i].wide.map_or(rich::LEAST, usize::from)).sum() };
+        let room = paper.saturating_sub(others(self));
+        let wide = self.most(dots, room);
+        let rest = room - wide.min(room);
+        if across && row.len() == 1 && rest >= rich::LEAST {
+            if !self.room_for(1) {
+                return;
+            }
+            let filler = Line { beside: true, wide: None, filler: true, deco: None, ..self.lines[at].like() };
+            self.lines.insert(at + 1, filler);
+        }
+        self.lines[at].wide = Some(wide as u16);
+        self.follow_lines();
+        self.touch();
+    }
+
+    /// Fix the height of the whole row: its parts stand side by side. The letters fill it until
+    /// somebody chooses their size.
+    pub fn fix_height(&mut self, dots: usize) {
+        self.sync_lines();
+        self.error = None;
+        let tall = self.most(dots, if self.desk.turned { WIDTH_DOTS } else { rich::MAX_LENGTH });
+        for i in self.row_of(self.line_at) {
+            let line = &mut self.lines[i];
+            if line.tall.is_none() {
+                line.pen.fit = true;
+            }
+            line.tall = Some(tall as u16);
+        }
+        self.touch();
+    }
+
+    /// The padlock: the measure is as big as it takes again, and an empty part that came with it goes.
+    pub fn unfix(&mut self, side: Measure) {
+        self.sync_lines();
+        self.error = None;
+        self.stop_measuring();
+        let at = self.line_at.min(self.lines.len() - 1);
+        match side {
+            Measure::Height => {
+                for i in self.row_of(at) {
+                    self.lines[i].tall = None;
+                    self.lines[i].pen.fit = false;
+                }
+            }
+            Measure::Width => {
+                self.lines[at].wide = None;
+                let row = self.row_of(at);
+                if self.lines[row.clone()].iter().all(|l| l.wide.is_none()) {
+                    self.drop_fillers(|i| row.contains(&i));
+                }
+            }
+        }
+        self.focus_line();
+        self.touch();
+    }
+
+    /// Take out the parts that only filled a line, while nothing is written in them.
+    fn drop_fillers(&mut self, here: impl Fn(usize) -> bool) {
+        let gone: Vec<bool> = self.lines.iter().enumerate().map(|(i, l)| here(i) && l.filler && l.beside && l.text.text.is_empty()).collect();
+        let before = gone.iter().take(self.line_at).filter(|g| **g).count();
+        let typed = gone.get(self.line_at) == Some(&true);
+        self.line_at -= before + usize::from(typed);
+        self.drop_lines(|i| gone[i]);
+        self.follow_lines();
+        if typed {
+            self.pick_line(self.line_at);
         }
     }
 
@@ -830,6 +1012,14 @@ impl App {
             _ => None,
         };
         let Some((range, object)) = bigger else {
+            // From the size it was made to fit, the first step is the next one.
+            let drawn: Vec<Option<f32>> = (0..self.lines.len()).map(|i| self.desk.spots.get(i).map(|s| s.3).filter(|_| self.fits(i))).collect();
+            for (line, px) in self.lines.iter_mut().zip(drawn).filter(|(l, _)| l.picked) {
+                if let Some(px) = px {
+                    line.pen.px = px;
+                }
+                line.pen.fit = false;
+            }
             self.restyle(|p| p.step(up));
             return;
         };
@@ -849,8 +1039,14 @@ impl App {
                 QrSize::Medium => "Medium".into(),
                 QrSize::Large => "Large".into(),
             },
+            _ if self.fits(self.line_at) => "Auto".into(),
             _ => format!("{} pt", self.pen().points()),
         }
+    }
+
+    /// The letters of this line are as big as its fixed height takes.
+    fn fits(&self, index: usize) -> bool {
+        self.lines.get(index).is_some_and(|l| l.tall.is_some() && l.pen.fit)
     }
 
     // ---- panels ----------------------------------------------------------------------------------
@@ -946,7 +1142,19 @@ impl App {
     // ---- the sheet along the paper --------------------------------------------------------------------
 
     pub fn turn_sheet(&mut self) {
+        self.sync_lines();
+        self.stop_measuring();
         self.desk.turned = !self.desk.turned;
+        if self.desk.turned {
+            // Along the paper a fixed width is only a length: nothing is left beside it to fill.
+            self.drop_fillers(|_| true);
+        }
+        for line in &mut self.lines {
+            let most = |along: bool| (if along { rich::MAX_LENGTH } else { WIDTH_DOTS }) as u16;
+            line.wide = line.wide.map(|w| w.min(most(self.desk.turned)));
+            line.tall = line.tall.map(|t| t.min(most(!self.desk.turned)));
+        }
+        self.focus_line();
         self.touch();
     }
 
@@ -958,10 +1166,10 @@ impl App {
 
     fn typed_length(&self) -> Option<u16> {
         let cm: f32 = self.desk.length_text.display().0.trim().trim_end_matches("cm").trim().replace(',', ".").parse().ok()?;
-        (1.0..=30.0).contains(&cm).then(|| (cm * 10.0).round() as u16)
+        (1.0..=f32::from(LONGEST_MM) / 10.0).contains(&cm).then(|| (cm * 10.0).round() as u16)
     }
 
-    /// The box of the length changed. What is not a length between 1 and 30 cm waits to be finished.
+    /// The box of the length changed. What is not a length between 1 and 15 cm waits to be finished.
     pub fn length_typed(&mut self) {
         if let Some(mm) = self.typed_length() {
             self.desk.length_mm = Some(mm);
@@ -1086,6 +1294,10 @@ impl App {
             return Ok((render::rotate_ccw(&read), spots));
         }
         let (out, spots) = rich::paragraphs_with_qr_mapped(&list, qr)?;
+        if !self.classic {
+            // The window goes on showing it whole, and says why it does not print.
+            rich::check_length(out.bitmap.height)?;
+        }
         Ok((out.bitmap, spots))
     }
 
@@ -1098,7 +1310,11 @@ impl App {
             None => {
                 let list = self.paragraphs();
                 let drawn = if self.desk.turned {
-                    let long = self.desk.length_mm.map_or(EMPTY_LENGTH, |mm| mm as usize * render::DOTS_PER_MM);
+                    let long = match (self.desk.length_mm, rich::fixed_length(&list)) {
+                        (Some(mm), _) => mm as usize * render::DOTS_PER_MM,
+                        (None, 0) => EMPTY_LENGTH,
+                        (None, fixed) => fixed,
+                    };
                     rich::along(&list, Some(long)).map(|(b, spots)| (render::rotate_ccw(&b), spots))
                 } else {
                     rich::sheet(&list)
@@ -1111,7 +1327,9 @@ impl App {
         let (teeth, margin) = (render::TEETH as f32, render::PAPER_MARGIN as f32);
         if self.desk.lying {
             // Read along the paper, its end is on the left, where the blank rows after it are too.
-            let read = self.desk.spots.iter().map(|s| s.0.end).max().unwrap_or(0);
+            // A label whose parts are all fixed may be longer than them.
+            let least = self.desk.length_mm.map_or(rich::MIN_LENGTH, |mm| mm as usize * render::DOTS_PER_MM);
+            let read = self.desk.spots.iter().map(|s| s.0.end).max().unwrap_or(0).max(least);
             self.desk.at = (sheet.height.saturating_sub(read) as f32, margin);
             self.desk.size = (sheet.height as f32 + teeth, render::PREVIEW_WIDTH as f32);
         } else {
@@ -1234,6 +1452,109 @@ mod tests {
         s.border_move(5000.0);
         s.refresh();
         assert!(s.desk.spots[1].0.len() >= 28, "a part never disappears");
+    }
+
+    fn dots(s: &App) -> Vec<(usize, usize)> {
+        s.desk.spots.iter().map(|p| (p.0.len(), p.1.len())).collect()
+    }
+
+    fn type_measure(s: &mut App, side: Measure, said: &str) {
+        s.start_measuring(side);
+        assert!(s.desk.measure_text.focused && s.lines.iter().all(|l| !l.text.focused), "the box has the keys");
+        s.desk.measure_text.replace_text(said);
+        s.measure_typed();
+        assert!(s.desk.measuring.is_none() && s.lines[s.line_at].text.focused);
+        s.refresh();
+    }
+
+    #[test]
+    fn fixing_a_width_makes_a_part_with_the_rest_of_the_paper() {
+        let mut s = desk("Canela");
+        assert_eq!(s.measure_label(Measure::Width), "48 mm");
+        type_measure(&mut s, Measure::Width, "30");
+        assert_eq!(dots(&s).iter().map(|d| d.0).collect::<Vec<_>>(), [240, 144]);
+        assert!(s.is_fixed(Measure::Width) && s.line_at == 0);
+        type_measure(&mut s, Measure::Width, "12,5 mm");
+        assert_eq!((s.lines.len(), dots(&s)[0].0, s.measure_label(Measure::Width)), (2, 100, "12.5 mm".into()));
+        type_measure(&mut s, Measure::Width, "nothing");
+        assert_eq!(dots(&s)[0].0, 100, "what is not a number changes nothing");
+        // It is saved with the label, and goes with the padlock while it is empty.
+        s.save_preset("mine");
+        s.unfix(Measure::Width);
+        assert_eq!((s.lines.len(), s.lines[0].wide), (1, None));
+        s.apply_preset("mine");
+        s.unfix(Measure::Width);
+        assert_eq!(s.lines.len(), 1);
+        // With something in it, it stays.
+        type_measure(&mut s, Measure::Width, "30");
+        s.lines[1].text.insert("2 kg");
+        s.unfix(Measure::Width);
+        assert_eq!(words(&s), ["Canela", "2 kg"]);
+        // A line that is divided gets no other part: the ones without a padlock share the rest.
+        s.divide_line();
+        s.place_caret(0, 0);
+        type_measure(&mut s, Measure::Width, "20");
+        assert_eq!(dots(&s).iter().map(|d| d.0).collect::<Vec<_>>(), [160, 112, 112]);
+        type_measure(&mut s, Measure::Width, "90");
+        assert_eq!(dots(&s)[0].0, 336);
+        assert!(s.error.as_ref().is_some_and(|e| e.contains("42 mm")), "{:?}", s.error);
+        s.border_grab(1);
+        s.border_move(-136.0);
+        s.refresh();
+        assert_eq!(dots(&s)[0].0, 200, "the border moves the fixed width");
+    }
+
+    #[test]
+    fn along_the_paper_a_fixed_width_makes_the_label_longer_up_to_the_longest() {
+        let mut s = desk("Canela");
+        type_measure(&mut s, Measure::Width, "30");
+        s.turn_sheet();
+        s.refresh();
+        assert_eq!((s.lines.len(), s.composed.as_ref().unwrap().height), (1, 240), "no part beside it");
+        type_measure(&mut s, Measure::Width, "60");
+        assert_eq!((s.lines.len(), s.composed.as_ref().unwrap().height), (1, 480));
+        type_measure(&mut s, Measure::Width, "400");
+        assert_eq!(s.composed.as_ref().unwrap().height, 1200);
+        assert!(s.error.as_ref().is_some_and(|e| e.contains("150 mm")));
+        s.turn_sheet();
+        s.refresh();
+        assert_eq!(dots(&s)[0].0, WIDTH_DOTS);
+    }
+
+    #[test]
+    fn letters_fill_a_fixed_height_until_a_size_is_chosen() {
+        let mut s = desk("Sal");
+        type_measure(&mut s, Measure::Height, "25");
+        assert_eq!((dots(&s)[0].1, s.size_label()), (200, "Auto".into()));
+        let auto = s.desk.spots[0].3;
+        assert!(auto > 100.0, "{auto}");
+        s.step_size(false);
+        s.refresh();
+        assert_ne!(s.size_label(), "Auto");
+        assert!(s.desk.spots[0].3 < auto && s.desk.spots[0].3 > auto * 0.8, "one step from the size it had");
+        assert_eq!(dots(&s)[0].1, 200, "the height stays");
+        s.save_preset("mine");
+        s.unfix(Measure::Height);
+        s.refresh();
+        assert!(!s.is_fixed(Measure::Height) && dots(&s)[0].1 != 200);
+        s.apply_preset("mine");
+        s.refresh();
+        assert_eq!(dots(&s)[0].1, 200);
+    }
+
+    #[test]
+    fn a_label_past_the_longest_is_shown_whole_and_not_printed() {
+        let mut s = desk("a\nb");
+        for line in 0..2 {
+            s.pick_line(line);
+            s.fix_height(80 * render::DOTS_PER_MM);
+        }
+        s.refresh();
+        assert!(s.composed.as_ref().is_err_and(|e| e.contains("160 mm") && e.contains("150 mm")), "{:?}", s.composed.as_ref().err());
+        assert_eq!(dots(&s), [(384, 640), (384, 640)]);
+        s.fix_height(60 * render::DOTS_PER_MM);
+        s.refresh();
+        assert!(s.composed.is_ok());
     }
 
     #[test]

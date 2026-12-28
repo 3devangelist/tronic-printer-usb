@@ -5,6 +5,8 @@
 //! tronic-mcp --config      how to add it to Claude Code, Claude Desktop, Cursor and others
 //! tronic-mcp               speak MCP on stdin/stdout (what an assistant runs)
 //! ```
+// The list of tools is one long json!.
+#![recursion_limit = "256"]
 
 #[path = "../client.rs"]
 mod client;

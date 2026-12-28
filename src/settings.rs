@@ -295,6 +295,21 @@ pub struct PresetPart {
     pub share: u32,
     /// The number of its decoration, its shape, filled or not, and its thickness.
     pub deco: Option<(u32, String, bool, u8)>,
+    /// Its fixed measures and where its text stands. `None` for a part as big as it takes.
+    pub cell: Option<PresetCell>,
+}
+
+/// The fixed measures of a part, in dots: 0 for one that is not fixed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresetCell {
+    pub wide: u16,
+    pub tall: u16,
+    /// The letters are as big as the height takes.
+    pub fit: bool,
+    /// `top`, `middle` or `bottom`.
+    pub valign: String,
+    /// It appeared when the part beside it was fixed, and goes with that if still empty.
+    pub filler: bool,
 }
 
 /// The QR code joined to a saved ticket. The names are the ones a job uses (`jobspec::QrSpec`).
@@ -536,7 +551,12 @@ pub fn parse_presets(text: &str) -> Vec<TicketPreset> {
                     [id, shape, filled, thick] => id.parse().ok().zip(thick.parse().ok()).map(|(id, thick)| (id, shape.to_string(), *filled == "on", thick)),
                     _ => None,
                 };
-                l.part = share.parse().ok().map(|share| PresetPart { beside: *beside == "on", share, deco });
+                l.part = share.parse().ok().map(|share| PresetPart { beside: *beside == "on", share, deco, cell: None });
+            }
+        } else if let (Some(v), Some(part)) = (line.strip_prefix("cell="), p.lines.last_mut().and_then(|l| l.part.as_mut())) {
+            let parts: Vec<&str> = v.split(',').collect();
+            if let [wide, tall, fit, valign, filler] = parts[..] {
+                part.cell = Some(PresetCell { wide: wide.parse().unwrap_or(0), tall: tall.parse().unwrap_or(0), fit: fit == "on", valign: valign.into(), filler: filler == "on" });
             }
         } else if let Some(v) = line.strip_prefix("along=") {
             p.along = v.parse().ok();
@@ -602,6 +622,9 @@ pub fn render_presets(presets: &[TicketPreset]) -> String {
             if let Some(part) = &l.part {
                 let deco = part.deco.as_ref().map(|(id, shape, filled, thick)| format!(",{id},{shape},{},{thick}", on(*filled))).unwrap_or_default();
                 out.push_str(&format!("part={},{}{deco}\n", on(part.beside), part.share));
+                if let Some(c) = &part.cell {
+                    out.push_str(&format!("cell={},{},{},{},{}\n", c.wide, c.tall, on(c.fit), c.valign, on(c.filler)));
+                }
             }
         }
         if let Some(mm) = p.along {
@@ -826,8 +849,8 @@ mod tests {
             form_shuffle: 42,
             closing_line: false,
             lines: vec![
-                PresetLine { text: "HELLO, WORLD".into(), font: "impact".into(), px: 72.0_f32.to_bits(), bold: true, align: "center".into(), invert: true, part: Some(PresetPart { beside: false, share: 2.5_f32.to_bits(), deco: Some((3, "heart".into(), true, 4)) }) },
-                PresetLine { text: String::new(), font: "sans".into(), px: 32.0_f32.to_bits(), bold: false, align: "left".into(), invert: false, part: Some(PresetPart { beside: true, share: 1.0_f32.to_bits(), deco: None }) },
+                PresetLine { text: "HELLO, WORLD".into(), font: "impact".into(), px: 72.0_f32.to_bits(), bold: true, align: "center".into(), invert: true, part: Some(PresetPart { beside: false, share: 2.5_f32.to_bits(), deco: Some((3, "heart".into(), true, 4)), cell: Some(PresetCell { wide: 240, tall: 0, fit: true, valign: "top".into(), filler: false }) }) },
+                PresetLine { text: String::new(), font: "sans".into(), px: 32.0_f32.to_bits(), bold: false, align: "left".into(), invert: false, part: Some(PresetPart { beside: true, share: 1.0_f32.to_bits(), deco: None, cell: None }) },
             ],
             along: Some(60),
             qr: Some(PresetQr {

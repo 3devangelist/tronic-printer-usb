@@ -40,7 +40,11 @@ It is not affiliated with Lidl or Tronic.
 - **Inside the text**: pictograms, QR codes, barcodes (Code 128, Code 39, EAN-13), pictures and dividers
   go where the cursor is, like letters.
 - **Decorations**: a heart, a star, a tag and six other shapes round one line or several.
-- **Rotate 90°**: prints along the paper, for long labels, as long as the text or a length you choose.
+- **Measures**: beside the paper you see the width and height of the part you are on. Press one to fix it,
+  and the letters fill the height. A width that leaves room makes an empty part beside it. The text goes
+  at the top, the middle or the bottom.
+- **Rotate 90°**: prints along the paper, for long labels, as long as the text or a length you choose. The
+  longest label is 150 mm.
 - **Templates** to fill in: a receipt, a gift tag, a spice jar, your own saved labels, and the ready-made
   tickets of the original app.
 - It fits small screens (from 800 × 560).
@@ -196,7 +200,11 @@ Não está afiliado com o Lidl nem com a Tronic.
 - **Dentro do texto**: pictogramas, códigos QR, códigos de barras (Code 128, Code 39, EAN-13), imagens e
   divisórias entram onde está o cursor, como letras.
 - **Decorações**: um coração, uma estrela, uma etiqueta e mais seis formas à volta de uma ou várias linhas.
-- **Rotate 90°**: imprime ao comprido, para etiquetas longas, do tamanho do texto ou do que escolheres.
+- **Medidas**: ao lado do papel vês a largura e a altura da célula onde estás. Carregas numa para a fixar,
+  e as letras enchem a altura. Uma largura que deixe espaço cria uma célula vazia ao lado. O texto fica em
+  cima, ao meio ou em baixo.
+- **Rotate 90°**: imprime ao comprido, para etiquetas longas, do tamanho do texto ou do que escolheres. A
+  etiqueta mais comprida tem 150 mm.
 - **Templates** (modelos) para preencher: recibo, etiqueta de prenda, frasco de especiarias, as tuas
   etiquetas guardadas e os bilhetes prontos da app original.
 - Cabe em ecrãs pequenos (a partir de 800 × 560).
