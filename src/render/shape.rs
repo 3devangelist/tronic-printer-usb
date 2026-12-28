@@ -335,6 +335,17 @@ impl Shape {
         }
     }
 
+    /// The one of [`Shape::all`] it is, or is made from: the same kind, with about as many sides.
+    pub fn nearest(self) -> Shape {
+        let Shape::Made(f) = self else { return self };
+        if self.made().is_some() {
+            return self;
+        }
+        let made = MADE.into_iter().map(|(_, _, sides, radius, depth)| Form { sides, radius, depth });
+        let alike = made.filter(|m| m.is_box() == f.is_box() && (m.depth > 0) == (f.depth > 0) && (m.radius == Form::ROUND) <= (f.radius == Form::ROUND));
+        alike.min_by_key(|m| (m.sides.abs_diff(f.sides), (m.radius > 0) != (f.radius > 0))).map_or(self, Shape::Made)
+    }
+
     /// What [`Shape::by_id`] finds it by, whatever its measures.
     fn code(self) -> String {
         match self {
@@ -1004,5 +1015,12 @@ mod tests {
         assert!(matches!(d.size, Size::Fixed(160, _)));
         assert!(d.apply("sides=40").is_err() && d.apply("line=wavy").is_err() && d.apply("colour=red").is_err());
         assert!(Deco::new(1, Shape::named("shield")).apply("sides=5").is_err());
+    }
+
+    #[test]
+    fn a_changed_shape_is_still_known_by_the_one_it_came_from() {
+        let from = |sides, radius, depth| Shape::Made(Form { sides, radius, depth }).nearest().id();
+        assert_eq!([from(5, 5, 0), from(6, 0, 0), from(4, 3, 0), from(5, 2, 30), from(12, Form::ROUND, 0)], ["pentagon", "hexagon", "rounded-rectangle", "star", "circle"]);
+        assert!(Shape::all().all(|s| s.nearest() == s));
     }
 }

@@ -180,7 +180,11 @@ pub struct Desk {
     /// The names of the typefaces in their own letters, in ink for a dark row or a light one, with their
     /// size in points. `None` for a typeface with no letters to write its name.
     pub names: HashMap<(&'static str, bool), Option<(Image, f32, f32)>>,
-    /// What "−" took out, the last at the end.
+    /// The menu of a part, and where in the window it was asked for.
+    pub menu: Option<(usize, (f32, f32))>,
+    /// The part that was copied or cut.
+    pub copied: Option<Line>,
+    /// What "−", "Cut cell" and "Paste cell" changed, the last at the end.
     removed: Vec<Removed>,
 }
 
@@ -221,6 +225,8 @@ impl Default for Desk {
             tiles: HashMap::new(),
             font_search: TextEdit::new(""),
             names: HashMap::new(),
+            menu: None,
+            copied: None,
             removed: Vec::new(),
         }
     }
@@ -579,16 +585,81 @@ impl App {
     }
 
     fn take_out(&mut self, gone: impl Fn(usize) -> bool, next: usize) {
-        const KEPT: usize = 50;
         let (lines, at) = (self.lines.clone(), self.line_at);
         self.drop_lines(gone);
         self.place_caret(next.min(self.lines.len() - 1), usize::MAX);
+        self.remember(lines, at);
+    }
+
+    /// Keep the lines as they were before a change, for Ctrl+Z.
+    fn remember(&mut self, lines: Vec<Line>, at: usize) {
+        const KEPT: usize = 50;
         if self.desk.removed.len() >= KEPT {
             self.desk.removed.remove(0);
         }
         let left = self.said();
         self.desk.removed.push(Removed { lines, at, left });
         self.touch();
+    }
+
+    // ---- a part cut, copied and pasted whole -------------------------------------------------------------
+
+    /// The right button on the paper: the menu of the part that is there.
+    pub fn open_menu(&mut self, x: f32, y: f32, window: (f32, f32)) {
+        self.sync_lines();
+        let Some((line, index)) = self.hit(x, y) else { return };
+        if self.line_at != line || self.picked_count() > 1 {
+            self.place_caret(line, index);
+        }
+        self.desk.menu = Some((line, window));
+        self.touch();
+    }
+
+    pub fn close_menu(&mut self) {
+        self.desk.menu = None;
+        self.focus_line();
+        self.touch();
+    }
+
+    pub fn copy_cell(&mut self) {
+        if let Some((at, _)) = self.desk.menu {
+            self.desk.copied = self.lines.get(at).cloned();
+        }
+        self.close_menu();
+    }
+
+    /// The part stays, empty and with nothing round it.
+    pub fn cut_cell(&mut self) {
+        let Some((at, _)) = self.desk.menu.filter(|m| m.0 < self.lines.len()) else { return };
+        self.copy_cell();
+        let before = (self.lines.clone(), self.line_at);
+        let line = &mut self.lines[at];
+        line.text = TextEdit::new("");
+        line.deco = None;
+        line.pen.invert = false;
+        self.changed_cell(at, before);
+    }
+
+    /// What was copied takes the place of what is in the part, which keeps its own width and height.
+    pub fn paste_cell(&mut self) {
+        let Some((at, _)) = self.desk.menu.filter(|m| m.0 < self.lines.len()) else { return };
+        let Some(copied) = self.desk.copied.clone() else { return };
+        let before = (self.lines.clone(), self.line_at);
+        // A decoration of its own, even when the one copied was round more parts.
+        let id = self.lines.iter().filter_map(|l| l.deco).map(|d| d.id).max().unwrap_or(0) + 1;
+        let line = &mut self.lines[at];
+        line.text = Line::new(&copied.words(), copied.pen).text;
+        line.pen = copied.pen;
+        line.deco = copied.deco.map(|d| Deco { id, ..d });
+        line.filler = false;
+        self.close_menu();
+        self.changed_cell(at, before);
+    }
+
+    fn changed_cell(&mut self, at: usize, (lines, was): (Vec<Line>, usize)) {
+        self.follow_lines();
+        self.place_caret(at, usize::MAX);
+        self.remember(lines, was);
     }
 
     fn said(&self) -> Vec<(bool, String)> {
@@ -1566,6 +1637,43 @@ mod tests {
         // At the very start there is nothing to join.
         s.place_caret(0, 0);
         assert!(!s.join_back());
+    }
+
+    #[test]
+    fn a_part_is_copied_cut_and_pasted_whole() {
+        let mut s = desk("Mel :heart-fill:\nSal");
+        s.restyle(|p| p.bold = true);
+        s.decorate(Shape::named("rounded-rectangle"));
+        s.set_ink(true);
+        s.divide_line();
+        s.lines[1].write("1.20");
+        s.pick_line(2);
+        s.fix_width(160);
+        let menu = |s: &mut App, at: usize| s.desk.menu = Some((at, (0.0, 0.0)));
+        menu(&mut s, 2);
+        s.paste_cell();
+        assert_eq!(s.lines[2].words(), "Sal", "nothing was copied yet");
+        menu(&mut s, 0);
+        s.copy_cell();
+        assert!(s.desk.menu.is_none());
+        menu(&mut s, 2);
+        s.paste_cell();
+        s.refresh();
+        let (from, to) = (s.lines[0].clone(), s.lines[2].clone());
+        assert_eq!((to.words(), to.pen, to.wide, to.beside), (from.words(), from.pen, Some(160), false));
+        let (a, b) = (from.deco.unwrap(), to.deco.unwrap());
+        assert!(a.id != b.id && a.shape == b.shape && b.filled, "a decoration of its own");
+        assert!(s.composed.is_ok());
+        assert!(s.put_back());
+        assert!(s.lines[2].words() == "Sal" && s.lines[2].deco.is_none() && !s.lines[2].pen.invert);
+        // Cut: the part stays, empty.
+        let count = s.lines.len();
+        menu(&mut s, 0);
+        s.cut_cell();
+        assert!(s.lines.len() == count && s.lines[0].words().is_empty() && s.lines[0].deco.is_none());
+        assert_eq!(s.lines[1].words(), "1.20");
+        assert_eq!(s.desk.copied.as_ref().unwrap().words(), "Mel :heart-fill:");
+        assert!(s.put_back() && s.lines[0].deco.is_some());
     }
 
     #[test]

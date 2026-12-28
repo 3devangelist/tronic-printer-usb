@@ -326,7 +326,7 @@ fn line_group(s: &App) -> El {
 }
 
 fn shapes_grid(s: &App) -> El {
-    let on = s.deco().map(|d| d.shape);
+    let on = s.deco().map(|d| d.shape.nearest());
     let mut grid = row().key("shapes").w_full().flex_wrap().gap(8.0);
     for (i, shape) in Shape::all().enumerate() {
         let mut face = el().size(66.0, 34.0).a11y_hidden();
@@ -345,12 +345,78 @@ fn shapes_grid(s: &App) -> El {
     grid
 }
 
+/// The decoration of the line in short. Its settings are in the panel that "Edit" opens.
 fn deco_group(s: &App) -> El {
-    let c = group("Decoration").key("decoration").child(shapes_grid(s));
-    if s.deco().is_none() {
-        return c;
+    let c = group("Decoration").key("decoration");
+    let open = |key: &str, name: &'static str| control(key, name, false, |s: &mut App, _| s.toggle_panel(Panel::Shapes)).child(words(name, false));
+    let Some(d) = s.deco() else {
+        return c.child(open("edit-shape", "Choose a shape").w_full());
+    };
+    let mut face = el().size(66.0, 34.0).a11y_hidden();
+    if let Some(image) = Shape::all().position(|o| o == d.shape.nearest()).and_then(|i| s.desk.shapes.get(i)) {
+        face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
     }
-    c.child(control("undecorate", "Remove decoration", false, |s, _| s.undecorate()).w_full().child(words("Remove decoration", false)))
+    let look = match d.line {
+        _ if d.shape.is_frame() => "",
+        _ if d.filled => ", black",
+        Line::Solid => "",
+        Line::Dashed => ", dashed",
+        Line::DashDot => ", dash-dot",
+        Line::None => ", no line",
+    };
+    let tenth = |dots: usize| (dots as f32 / crate::render::DOTS_PER_MM as f32 * 10.0).round() / 10.0;
+    let [_, _, w, h] = s.deco_box().unwrap_or_default();
+    let named = col()
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(text(format!("{}{look}", d.shape.nearest().label())).font(STRONG).color(ink()).wrap())
+        .child(small(format!("{} x {} mm", tenth(w), tenth(h))));
+    let summary = row().w_full().gap(GAP).center_y().child(row().size(82.0, 46.0).center().radius(10.0).fill(paper()).child(face)).child(named);
+    c.child(summary).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(open("edit-shape", "Edit").grow(1.0))
+            .child(control("undecorate", "Remove decoration", false, |s, _| s.undecorate()).grow(1.0).child(words("Remove", false))),
+    )
+}
+
+/// The shapes in a box of their own, and under them the settings of the one that is on.
+fn shapes_panel(s: &App) -> El {
+    let c = col().w_full().gap(GAP);
+    let Some(look) = deco_style(s) else {
+        return c.child(small("It goes round the line you are on. Shift and a click on the paper pick more lines first.")).child(shapes_grid(s));
+    };
+    let shapes = col().key("shapes-box").w_full().h(126.0).scroll(ScrollSpec { stick_bottom: false }).child(shapes_grid(s)).scroll_bar(kit());
+    c.child(shapes).child(look)
+}
+
+/// The menu of the part under the right button.
+fn cell_menu(s: &App) -> Vec<El> {
+    let Some((_, (x, y))) = s.desk.menu else { return Vec::new() };
+    let item = |key: &str, name: &'static str, press: fn(&mut App)| {
+        row()
+            .key(key.to_string())
+            .role("menuitem")
+            .label(name.to_string())
+            .focusable(true)
+            .w_full()
+            .h(CONTROL_H)
+            .px(12.0)
+            .center_y()
+            .radius(8.0)
+            .hover(Color::WHITE.alpha(0.12))
+            .on_press(move |s: &mut App| press(s))
+            .child(words(name, false))
+    };
+    let mut paste = item("cell-paste", "Paste cell", App::paste_cell);
+    if s.desk.copied.is_none() {
+        paste = paste.focusable(false).disabled(true).dim(0.4);
+    }
+    let rows = col().key("cell-menu").role("menu").w(170.0).padding(6.0).fill(panel()).child(item("cell-cut", "Cut cell", App::cut_cell)).child(item("cell-copy", "Copy cell", App::copy_cell)).child(paste);
+    let surface = popover::raised(kit(), rows, 12.0).fill(panel()).modal(true, |s: &mut App| s.close_menu());
+    vec![el().key("cell-point").absolute(x, y).size(0.0, 0.0), popover::anchored(kit(), surface, "cell-point", Placement::BottomStart, 0.0)]
 }
 
 /// The settings of the shape round the line: what it is made of, its line, and its size.
@@ -433,6 +499,11 @@ fn search_box(key: &str, label: &str, hint: &str, edit: &rune::TextEdit, of: fn(
         .key(key.to_string())
 }
 
+/// The panels where several things are chosen one after the other, until "OK".
+fn stays(panel: Panel) -> bool {
+    matches!(panel, Panel::Icons | Panel::Shapes)
+}
+
 /// Escape in the search of the icons takes back the ones put in; elsewhere it only closes the panel.
 fn search_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if matches!(e.key, rune::Key::Escape) && s.desk.open == Panel::Icons {
@@ -442,10 +513,11 @@ fn search_key(s: &mut App, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     print_key(s, e, tx)
 }
 
-/// What stays at the bottom of a panel where several things are chosen one after the other.
-fn accept_bar() -> El {
+/// What stays at the bottom of those panels.
+fn accept_bar(s: &App) -> El {
     let button = |key: &str, name: &'static str, on: bool, press: fn(&mut App)| control(key, name, on, move |s, _| press(s)).w(84.0).child(words(name, on));
-    row().w_full().gap(8.0).child(el().grow(1.0)).child(button("panel-cancel", "Cancel", false, App::cancel_panel)).child(button("panel-ok", "OK", true, App::close_panel))
+    let remove = (s.desk.open == Panel::Shapes && s.deco().is_some()).then(|| button("undecorate-here", "Remove", false, App::undecorate));
+    row().w_full().gap(8.0).children(remove).child(el().grow(1.0)).child(button("panel-cancel", "Cancel", false, App::cancel_panel)).child(button("panel-ok", "OK", true, App::close_panel))
 }
 
 /// What stays at the top of the icons while they scroll: the search and the pages.
@@ -590,10 +662,8 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         Panel::Icons => ("add-icon", 440.0, icons_panel(s)),
         Panel::Qr => ("add-qr", 300.0, qr_form(s)),
         Panel::Barcode => ("add-barcode", 300.0, barcode_form(s)),
-        Panel::Shapes => {
-            let c = col().w_full().gap(GAP).child(small("It goes round the line you are on. Shift and a click on the paper pick more lines first.")).children(deco_style(s)).child(shapes_grid(s));
-            ("add-shape", 314.0, if s.deco().is_some() { c.child(control("undecorate-here", "Remove decoration", false, |s, _| s.undecorate()).w_full().child(words("Remove decoration", false))) } else { c })
-        }
+        // Several parts picked: the buttons that add to one line are not there.
+        Panel::Shapes => (if wide && s.picked_count() > 1 { "edit-shape" } else { "add-shape" }, 314.0, shapes_panel(s)),
         Panel::Fonts => ("font", 340.0, fonts_panel(s)),
         Panel::Print => ("print-options", 290.0, col().w_full().gap(GAP).child(density_control(s)).child(copies_control(s))),
         Panel::Ticket => ("ticket-options", 340.0, ticket_settings(s)),
@@ -610,8 +680,15 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         Panel::Fonts => Some(search_box("font-search", "Search the typefaces", "Search", &s.desk.font_search, |s| &mut s.desk.font_search)),
         _ => None,
     };
-    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).gap(GAP).fill(panel()).children(top).child(body).children((s.desk.open == Panel::Icons).then(accept_bar)), 12.0)
+    let surface = popover::raised(kit(), col().key("panel").w(w).min_h(0.0).padding(14.0).gap(GAP).fill(panel()).children(top).child(body).children(stays(s.desk.open).then(|| accept_bar(s))), 12.0)
         .fill(panel())
+        .on_key(|s: &mut App, e: &rune::KeyEvent, _: &mut Tx| {
+            let back = matches!(e.key, rune::Key::Escape) && stays(s.desk.open);
+            if back {
+                s.cancel_panel();
+            }
+            back
+        })
         .modal(true, |s: &mut App| s.close_panel());
     Some(popover::anchored(kit(), surface, anchor, place, 8.0))
 }
@@ -860,7 +937,8 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
                     Phase::Move => {}
                     Phase::Up => s.desk.pressed = None,
                 }
-            }),
+            })
+            .on_secondary_press_local(move |s: &mut App, p, _: &mut Tx| s.open_menu(p.x / z - ox, p.y / z - oy, (p.window_x, p.window_y))),
     );
 
     // The handles of the shape: the corners, and the sides of a rectangle, which stretches.
@@ -1184,10 +1262,6 @@ fn side(s: &App) -> El {
             c = c.child(line_group(s));
         }
         if several || s.deco().is_some() {
-            // Before the shapes, which are many: under them nobody would find it.
-            if let Some(look) = deco_style(s) {
-                c = c.child(group("This decoration").key("deco-style").child(look));
-            }
             c = c.child(deco_group(s));
         }
         if several {
@@ -1340,7 +1414,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(ghost) = drag_ghost(s) {
         body = body.child(ghost);
     }
-    rune_kit::root(body, open_panel(s, wide)).on_paste_content(|s: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
+    rune_kit::root(body, open_panel(s, wide).into_iter().chain(cell_menu(s))).on_paste_content(|s: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
         if let Some(image) = content.image() {
             s.paste_picture(image.png());
         }
@@ -1599,6 +1673,72 @@ mod tests {
             assert!(!rt.elements().iter().any(|e| matches!(e.text.as_deref(), Some("App settings" | "APP SETTINGS"))));
             assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Feed 3 mm")));
         }
+    }
+
+    #[test]
+    fn the_shapes_are_accepted_or_taken_back() {
+        for (size, way) in [((1180.0, 820.0), "panel-ok"), ((868.0, 629.0), "panel-cancel"), ((1180.0, 820.0), "escape")] {
+            let mut rt = window(size, |s| {
+                s.lines[0].write("Mel");
+                s.decorate(Shape::named("heart"));
+                s.toggle_panel(Panel::Shapes);
+            });
+            let settle = |rt: &mut rune::Runtime<App>| (0..30).for_each(|_| { rt.frame(1.0 / 60.0); });
+            let press = |rt: &mut rune::Runtime<App>, key: &str| {
+                let [x, y, w, h] = rect(rt, key);
+                rt.pointer_down(x + w / 2.0, y + h / 2.0);
+                rt.frame(1.0 / 60.0);
+                rt.pointer_up(x + w / 2.0, y + h / 2.0);
+                settle(rt);
+            };
+            settle(&mut rt);
+            press(&mut rt, "shape-pentagon");
+            assert_eq!((rt.state.desk.open, rt.state.deco().unwrap().shape), (Panel::Shapes, Shape::named("pentagon")));
+            let ([_, y, _, h], [_, top, _, tall]) = (rect(&rt, "panel-ok"), rect(&rt, "panel"));
+            assert!(y + h <= top + tall && top + tall <= size.1, "always in sight");
+            if way == "escape" {
+                rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+                settle(&mut rt);
+            } else {
+                press(&mut rt, way);
+            }
+            let kept = if way == "panel-ok" { "pentagon" } else { "heart" };
+            assert_eq!((rt.state.desk.open, rt.state.deco().unwrap().shape), (Panel::None, Shape::named(kept)), "{way}");
+        }
+    }
+
+    #[test]
+    fn the_right_button_copies_a_part_and_pastes_it() {
+        let mut rt = window((1180.0, 820.0), |s| {
+            s.lines[0].write("Mel");
+            s.divide_line();
+            s.lines[1].write("Sal");
+        });
+        let settle = |rt: &mut rune::Runtime<App>| (0..30).for_each(|_| { rt.frame(1.0 / 60.0); });
+        settle(&mut rt);
+        let ask = |rt: &mut rune::Runtime<App>, part: f32| {
+            let [x, y, w, h] = rect(rt, "sheet");
+            rt.secondary_down(x + w * part, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            rt.secondary_up(x + w * part, y + h / 2.0);
+            settle(rt);
+        };
+        let choose = |rt: &mut rune::Runtime<App>, key: &str| {
+            let [x, y, w, h] = rect(rt, key);
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            settle(rt);
+        };
+        ask(&mut rt, 0.25);
+        choose(&mut rt, "cell-copy");
+        ask(&mut rt, 0.75);
+        choose(&mut rt, "cell-paste");
+        assert_eq!(rt.state.lines.iter().map(|l| l.words()).collect::<Vec<_>>(), ["Mel", "Mel"]);
+        assert!(rt.state.desk.menu.is_none());
+        rt.key(rune::KeyEvent { key: rune::Key::Command('z'), mods: rune::Mods::default() });
+        settle(&mut rt);
+        assert_eq!(rt.state.lines[1].words(), "Sal");
     }
 
     #[test]

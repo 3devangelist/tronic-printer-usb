@@ -42,6 +42,7 @@ It is not affiliated with Lidl or Tronic.
 - **Decorations** round one line or several: a shape you make yourself, from a rectangle to a hexagon, a
   star or a seal (sides, corner radius, depth), 11 plain drawings and 33 ornate frames. The line is solid,
   dashed, dash-dot or none, and "White ink" turns the inside black. Pull a corner to change the size.
+- **Right button on a part**: cut it, copy it or paste it whole, with its look and its decoration.
 - **Measures**: beside the paper you see the width and height of the part you are on. Press one to fix it,
   and the letters fill the height. A width that leaves room makes an empty part beside it. The text goes
   at the top, the middle or the bottom.
@@ -205,6 +206,7 @@ Não está afiliado com o Lidl nem com a Tronic.
   estrela ou um selo (lados, raio dos cantos, profundidade), 11 desenhos simples e 33 molduras trabalhadas.
   A linha é cheia, tracejada, traço e ponto ou nenhuma, e "White ink" põe o interior preto. Puxas um canto
   para mudar o tamanho.
+- **Botão direito numa célula**: cortar, copiar ou colar a célula inteira, com o aspeto e a decoração.
 - **Medidas**: ao lado do papel vês a largura e a altura da célula onde estás. Carregas numa para a fixar,
   e as letras enchem a altura. Uma largura que deixe espaço cria uma célula vazia ao lado. O texto fica em
   cima, ao meio ou em baixo.
