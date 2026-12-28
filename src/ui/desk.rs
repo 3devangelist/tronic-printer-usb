@@ -958,7 +958,8 @@ fn stage(s: &App, room: (f32, f32)) -> El {
 
 fn long(s: &App) -> String {
     let cm = s.composed.as_ref().map(render::length_cm).ok().filter(|_| !s.shows_blank_sheet());
-    cm.map(|cm| format!("{cm:.1} cm long")).unwrap_or_default()
+    let most = if s.near_longest() { format!(", max {} mm", crate::app::desk::LONGEST_MM) } else { String::new() };
+    cm.map(|cm| format!("{cm:.1} cm long{most}")).unwrap_or_default()
 }
 
 fn header(s: &App) -> El {
@@ -1201,8 +1202,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     } else if wide {
         let mut tools = row().w_full().gap(8.0).center_y();
         tools = if s.on_desk() { tools.child(templates_button()).child(turn_button(s, true)) } else { tools.child(back_button(s)).child(templates_button()) };
-        let length = if s.desk.lying && s.on_desk() && s.desk.length_mm.is_none() && !s.shows_blank_sheet() { format!("{}, grows with the text", long(s)) } else { long(s) };
-        tools = tools.child(row().grow(1.0)).child(text(length).key("length").font(STRONG).color(dim()));
+        let length = if s.desk.lying && s.on_desk() && s.desk.length_mm.is_none() && !s.shows_blank_sheet() && !s.near_longest() { format!("{}, grows with the text", long(s)) } else { long(s) };
+        tools = tools.child(row().grow(1.0)).child(text(length).key("length").font(STRONG).color(if s.near_longest() { coral() } else { dim() }));
         let hint = if s.on_desk() { "Everything you add goes where the cursor is" } else { "" };
         let sheet = col().grow(1.0).min_w(0.0).h_full().gap(gap).child(tools).child(paper()).children(notes(s, true)).child(footer(s, small(hint)));
         body = body.child(row().w_full().grow(1.0).min_h(0.0).gap(20.0).child(sheet).child(side(s)));

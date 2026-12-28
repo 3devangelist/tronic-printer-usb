@@ -962,7 +962,7 @@ mod tests {
         let light = paragraphs(WIDTH_DOTS, std::slice::from_ref(&p)).unwrap();
         assert!(light.height >= crate::render::inline::MIN_QR_DOTS);
         let dark = paragraphs(WIDTH_DOTS, &[Paragraph { invert: true, ..p.clone() }]).unwrap();
-        let (_, boxes, _) = p.ink(WIDTH_DOTS, NO_LIMIT).unwrap();
+        let Ink { boxes, .. } = p.ink(WIDTH_DOTS, NO_LIMIT, None).unwrap();
         let (x, y, w, h) = boxes[0];
         let y = y + BAND_PAD;
         assert!((y..y + h).all(|j| (x..x + w).all(|i| light.get(i, j) == dark.get(i, j))), "the same code on the band");

@@ -27,6 +27,8 @@ const MIN_SHOWN: usize = 150;
 const EMPTY_LENGTH: usize = 400;
 /// The longest label, in millimetres.
 pub const LONGEST_MM: u16 = (rich::MAX_LENGTH / render::DOTS_PER_MM) as u16;
+/// From here on the window says how long a label may be. Before that nobody needs to know.
+const NEAR_LONGEST_MM: usize = 135;
 /// How wide a picture goes in, in millimetres.
 const PICTURE_MM: u8 = 20;
 
@@ -734,11 +736,16 @@ impl App {
         }
     }
 
+    /// The label is close to the longest one.
+    pub fn near_longest(&self) -> bool {
+        self.on_desk() && !self.shows_blank_sheet() && self.composed.as_ref().is_ok_and(|b| b.height >= NEAR_LONGEST_MM * render::DOTS_PER_MM)
+    }
+
     /// Say that a measure went past what the paper has, when it did.
     fn most(&mut self, asked: usize, most: usize) -> usize {
         if asked > most {
             let mm = most / render::DOTS_PER_MM;
-            self.error = Some(format!("There is room for {mm} mm here."));
+            self.error = Some(if most == rich::MAX_LENGTH { format!("Max {mm} mm.") } else { format!("There is room for {mm} mm here.") });
         }
         asked.clamp(rich::LEAST, most.max(rich::LEAST))
     }
@@ -1554,7 +1561,10 @@ mod tests {
         assert_eq!(dots(&s), [(384, 640), (384, 640)]);
         s.fix_height(60 * render::DOTS_PER_MM);
         s.refresh();
-        assert!(s.composed.is_ok());
+        assert!(s.composed.is_ok() && s.near_longest(), "140 mm");
+        s.fix_height(40 * render::DOTS_PER_MM);
+        s.refresh();
+        assert!(!s.near_longest(), "120 mm");
     }
 
     #[test]
