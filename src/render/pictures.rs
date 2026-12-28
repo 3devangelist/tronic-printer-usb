@@ -156,7 +156,7 @@ mod tests {
         let spices: Vec<&str> = all().iter().filter(|p| p.kind == Kind::Spices).map(|p| p.name).collect();
         assert_eq!(spices.len(), 42);
         assert_eq!(spices.join(", "), crate::mcp::SPICES);
-        for name in ["grinning-face", "dog-face", "red-heart", "flag-pt"] {
+        for name in ["grinning-face", "dog-face", "heavy-black-heart", "flag-pt"] {
             assert!(index_of(name).is_some(), "{name} is what the assistants are told");
         }
         let mut names: std::collections::HashSet<&str> = svg::ICONS.iter().map(|(n, _)| *n).collect();

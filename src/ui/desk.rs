@@ -1324,6 +1324,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert_eq!(rt.state.lines.len(), 1);
             rt.key(rune::KeyEvent { key: rune::Key::Command('z'), mods: rune::Mods::default() });
+            rt.frame(1.0 / 60.0);
             assert_eq!(rt.state.lines.iter().map(|l| l.words()).collect::<Vec<_>>(), ["Coffee", "1.20"]);
         }
     }
@@ -1341,6 +1342,8 @@ mod tests {
         let mut rt = window((1180.0, 820.0), |s| s.toggle_panel(Panel::Icons));
         assert!(!has(&rt, "icon-cinnamon"));
         typed(&mut rt, "canela");
+        // The window draws them a few at a time, frame by frame.
+        while rt.state.tick_panel().is_some() {}
         assert!(has(&rt, "icon-cinnamon") && rt.state.desk.tiles.contains_key("cinnamon"));
         assert_eq!(rt.state.lines[0].words(), "", "nothing goes to the paper");
         let family = crate::render::faces::all()[0].family;

@@ -402,7 +402,7 @@ fn scene_fonts(s: &mut App) {
 
 fn scene_shapes(s: &mut App) {
     sample(s, Template::Blank);
-    s.lines[0].write("Maria :red-heart:");
+    s.lines[0].write("Maria :heavy-black-heart:");
     s.decorate(render::shape::Shape::named("cookie"));
     s.refresh();
     s.toggle_panel(Panel::Shapes);

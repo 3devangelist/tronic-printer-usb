@@ -85,12 +85,11 @@ fn read(line: &'static str) -> Option<Def> {
 }
 
 /// The shapes of the first versions, and the one that takes the place of each in a saved label.
-const OLD: [(&str, &str); 8] = [
+const OLD: [(&str, &str); 7] = [
     ("heart", "puffy-flower"),
     ("star", "burst"),
     ("oval", "braided-oval"),
     ("box", "ticket"),
-    ("seal", "cookie"),
     ("bubble", "sun"),
     ("ribbon", "chevron"),
     ("cloud", "puffy-flower"),
