@@ -395,6 +395,33 @@ fn scene_measures_along(s: &mut App) {
     s.refresh();
 }
 
+/// The shape with its own settings, dashed, in a fixed part.
+fn scene_polygon(s: &mut App) {
+    sample(s, Template::Blank);
+    s.lines[0].write("Mel");
+    s.fix_width(200);
+    s.fix_height(240);
+    s.restyle(|p| p.align = render::Align::Center);
+    s.decorate(render::shape::Shape::named("hexagon"));
+    s.line_deco(render::shape::Line::Dashed);
+    s.refresh();
+}
+
+/// Four of them, one of each kind.
+fn scene_polygons(s: &mut App) {
+    use render::shape::{Line, Shape};
+    sample(s, Template::Blank);
+    s.text = rune::TextEdit::new("Chá\nMel\nSal\nCafé");
+    for (i, (shape, line, white)) in [("rounded-rectangle", Line::DashDot, false), ("star", Line::Solid, true), ("wavy-seal", Line::Solid, false), ("pentagon", Line::Dashed, false)].into_iter().enumerate() {
+        s.pick_line(i);
+        s.restyle(|p| p.align = render::Align::Center);
+        s.decorate(Shape::named(shape));
+        s.line_deco(line);
+        s.set_ink(white);
+    }
+    s.refresh();
+}
+
 /// A frame round two lines, both picked.
 fn scene_decoration(s: &mut App) {
     sample(s, Template::Gift);
@@ -714,7 +741,7 @@ fn main() {
         chrome::dress_when_ready(TITLE);
     }
     let spec = AppSpec::<App> {
-        scenes: &[("text", scene_text), ("divided", scene_divided), ("measures", scene_measures), ("measures-along", scene_measures_along), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("icons", scene_icons), ("emoji", scene_emoji), ("fonts", scene_fonts), ("shapes", scene_shapes), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
+        scenes: &[("text", scene_text), ("divided", scene_divided), ("measures", scene_measures), ("polygon", scene_polygon), ("polygons", scene_polygons), ("measures-along", scene_measures_along), ("decoration", scene_decoration), ("lengthwise", scene_lengthwise), ("templates", scene_templates), ("code", scene_code), ("icons", scene_icons), ("emoji", scene_emoji), ("fonts", scene_fonts), ("shapes", scene_shapes), ("app-settings", scene_app_settings), ("icon", scene_icon), ("label-lines", scene_label_lines), ("label-qr", scene_label_qr), ("online", scene_online), ("print", scene_print), ("gallery", scene_gallery), ("drag", scene_drag), ("printing", scene_printing), ("ghost", scene_ghost), ("ghost-online", scene_ghost_online), ("look", scene_look), ("waiting", scene_waiting), ("waiting-cable", scene_waiting_cable), ("waiting-asleep", scene_waiting_asleep), ("done", scene_done), ("egg", scene_egg), ("error", scene_error), ("qr", scene_qr), ("image", scene_image), ("terminal", scene_terminal), ("theme", scene_theme), ("receipt-icon", scene_receipt_icon), ("form", scene_form), ("butthurt", scene_butthurt), ("tweet", scene_tweet), ("fine", scene_fine), ("salad", scene_salad), ("write", scene_write), ("write-receipt", scene_write_receipt), ("write-parchment", scene_write_parchment), ("write-diploma", scene_write_diploma), ("write-flight", scene_write_flight), ("write-wanted", scene_write_wanted), ("write-banner", scene_write_banner)],
         min_size: Some((800.0, 560.0)),
         setup: Some(setup),
         poll: Some(poll),

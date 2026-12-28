@@ -6,7 +6,7 @@ use rune::TextEdit;
 use super::App;
 use crate::render::attach::{self, QrAttach, QrData, QrPlace, QrSize, WifiSecurity};
 use crate::render::rich::{self, Paragraph, Spot, Valign};
-use crate::render::shape::{Deco, Shape};
+use crate::render::shape::Deco;
 use crate::render::svg::{self, Piece};
 use crate::render::{Align, Fields, FontChoice, Region, TextOpts, Theme, themed_mapped};
 use crate::protocol::{Bitmap, WIDTH_DOTS};
@@ -557,7 +557,7 @@ impl App {
                 part: (l.beside || l.share != 1.0 || l.deco.is_some() || l.is_measured()).then(|| PresetPart {
                     beside: l.beside,
                     share: l.share.to_bits(),
-                    deco: l.deco.map(|d| (d.id, d.shape.id().to_string(), d.filled, d.thick)),
+                    deco: l.deco.map(|d| (d.id, d.code(), d.filled, d.thick)),
                     cell: l.is_measured().then(|| PresetCell {
                         wide: l.wide.unwrap_or(0),
                         tall: l.tall.unwrap_or(0),
@@ -590,7 +590,7 @@ impl App {
                 Line {
                     beside: part.beside,
                     share: Some(f32::from_bits(part.share)).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0),
-                    deco: part.deco.and_then(|(id, shape, filled, thick)| Some(Deco { id, shape: Shape::by_id(&shape)?, filled, thick })),
+                    deco: part.deco.and_then(|(id, shape, filled, thick)| Deco::read(id, &shape, filled, thick)),
                     wide: measure(cell.wide),
                     tall: measure(cell.tall),
                     filler: cell.filler,

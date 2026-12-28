@@ -76,8 +76,18 @@ pub fn tools() -> Value {
                         "invert": { "type": "boolean", "description": "White on a black band." },
                         "beside": { "type": "boolean", "description": "On the same row as the paragraph before it, to its right: an item and its price, a pictogram and its name." },
                         "share": { "type": "number", "minimum": 0.05, "maximum": 20, "description": "How much of the row it takes next to the others on it. Default 1: a 3 beside a 1 takes three quarters." },
-                        "decoration": { "type": "string", "enum": shapes, "description": "A shape drawn round it. The first 11 grow with the text; the others are ornate frames that keep their proportions, so a long text gets smaller inside them. same puts it inside the shape of the paragraph before, so one shape goes round several." },
-                        "filled": { "type": "boolean", "description": "One of the first 11 shapes, black with white text, instead of an outline." },
+                        "decoration": { "type": "string", "enum": shapes, "description": "A shape drawn round it. The first 8 can be changed with shape: any polygon, star or seal. The next 11 are plain, and the others are ornate frames. All but the rectangles keep their proportions, so a long text gets smaller inside them. same puts it inside the shape of the paragraph before, so one shape goes round several." },
+                        "filled": { "type": "boolean", "description": "One of the first 19 shapes, black with white text, instead of an outline. invert does the same." },
+                        "shape": { "type": "object", "description": "Changes to the decoration.", "properties": {
+                            "sides": { "type": "integer", "minimum": 3, "maximum": 24, "description": "First 8 shapes only: sides of a polygon, or points of a star or seal." },
+                            "radius_mm": { "type": ["number", "string"], "description": "First 8 shapes only: radius of the corners, 0 to 10, or round." },
+                            "depth": { "type": "integer", "minimum": 0, "maximum": 80, "description": "First 8 shapes only: 0 is a polygon, 40 a star; with round corners, a wavy seal or a flower." },
+                            "line": { "type": "string", "enum": ["solid", "dashed", "dash-dot", "none"] },
+                            "line_mm": { "type": "number", "minimum": 0.125, "maximum": 1.5, "description": "Thickness of the line. Default 0.5." },
+                            "line_scale": { "type": "integer", "minimum": 25, "maximum": 200, "description": "Length of the dashes, in percent. Default 100." },
+                            "width_mm": { "type": "number", "minimum": 4, "maximum": 150, "description": "Its size; the height follows, except for a rectangle. Never past its part of the label. Not given, it goes round the text." },
+                            "height_mm": { "type": "number", "minimum": 4, "maximum": 150 }
+                        } },
                         "width_mm": { "type": "number", "minimum": 3, "maximum": 150, "description": "A fixed width for this part of its row; the parts beside it without one share what is left. Across the paper there are 48 mm in all; lengthwise the label grows with it." },
                         "height_mm": { "type": "number", "minimum": 3, "maximum": 150, "description": "A fixed height for its row. Without a size the letters grow to fill it, on one line; with a size they keep it, and get smaller only when they do not fit." },
                         "valign": { "type": "string", "enum": ["top", "middle", "bottom"], "description": "Where the text stands in a part taller than it. Default middle." } } }
@@ -140,6 +150,17 @@ fn said(args: &Value, key: &str) -> String {
     text_arg(args, key).unwrap_or_default()
 }
 
+/// The `shape` of a paragraph on one line, for the app to check.
+fn shape_said(p: &Value) -> String {
+    let Some(Value::Object(shape)) = p.get("shape") else { return String::new() };
+    let one = |(k, v): (&String, &Value)| match v {
+        Value::Null => None,
+        Value::String(s) => Some(format!("{k}={s}")),
+        v => Some(format!("{k}={v}")),
+    };
+    shape.iter().filter_map(one).collect::<Vec<_>>().join(";")
+}
+
 fn paragraphs_arg(args: &Value) -> Result<Vec<ParagraphSpec>, String> {
     let list = match args.get("paragraphs") {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -150,7 +171,7 @@ fn paragraphs_arg(args: &Value) -> Result<Vec<ParagraphSpec>, String> {
         .enumerate()
         .map(|(i, p)| {
             let text = text_arg(p, "text").ok_or_else(|| format!("paragraph {} has no 'text'", i + 1))?;
-            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true", beside: said(p, "beside") == "true", share: said(p, "share"), decoration: said(p, "decoration"), filled: said(p, "filled") == "true", width_mm: said(p, "width_mm"), height_mm: said(p, "height_mm"), valign: said(p, "valign") })
+            Ok(ParagraphSpec { text, font: said(p, "font"), size: said(p, "size"), align: said(p, "align"), bold: said(p, "bold") == "true", invert: said(p, "invert") == "true", beside: said(p, "beside") == "true", share: said(p, "share"), decoration: said(p, "decoration"), filled: said(p, "filled") == "true", shape: shape_said(p), width_mm: said(p, "width_mm"), height_mm: said(p, "height_mm"), valign: said(p, "valign") })
         })
         .collect()
 }

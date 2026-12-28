@@ -123,9 +123,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force snaps | Out-Null
           $exe = (Resolve-Path target\release\tronic-printer.exe).Path
-          $scenes = 'text', 'icon', 'label-lines', 'divided', 'measures', 'measures-along', 'decoration', 'lengthwise', 'templates', 'code', 'icons', 'emoji', 'fonts', 'shapes', 'waiting', 'error', 'printing', 'theme', 'write-flight', 'image'
+          $scenes = 'text', 'icon', 'label-lines', 'divided', 'polygon', 'polygons', 'measures', 'measures-along', 'decoration', 'lengthwise', 'templates', 'code', 'icons', 'emoji', 'fonts', 'shapes', 'waiting', 'error', 'printing', 'theme', 'write-flight', 'image'
           # The same window on a small screen.
-          $scenes += 'divided', 'measures', 'measures-along', 'decoration', 'lengthwise', 'templates', 'code', 'icons', 'fonts', 'shapes', 'waiting', 'theme' | ForEach-Object { "small-$_" }
+          $scenes += 'divided', 'polygon', 'measures', 'measures-along', 'decoration', 'lengthwise', 'templates', 'code', 'icons', 'fonts', 'shapes', 'waiting', 'theme' | ForEach-Object { "small-$_" }
           foreach ($name in $scenes) {
             $scene = $name -replace '^small-', ''
             $size = if ($name -like 'small-*') { '868x629' } else { '1180x820' }

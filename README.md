@@ -39,7 +39,9 @@ It is not affiliated with Lidl or Tronic.
   it into parts: an item and its price, a pictogram and a name.
 - **Inside the text**: pictograms, QR codes, barcodes (Code 128, Code 39, EAN-13), pictures and dividers
   go where the cursor is, like letters.
-- **Decorations**: a heart, a star, a tag and six other shapes round one line or several.
+- **Decorations** round one line or several: a shape you make yourself, from a rectangle to a hexagon, a
+  star or a seal (sides, corner radius, depth), 11 plain drawings and 33 ornate frames. The line is solid,
+  dashed, dash-dot or none, and "White ink" turns the inside black. Pull a corner to change the size.
 - **Measures**: beside the paper you see the width and height of the part you are on. Press one to fix it,
   and the letters fill the height. A width that leaves room makes an empty part beside it. The text goes
   at the top, the middle or the bottom.
@@ -199,7 +201,10 @@ Não está afiliado com o Lidl nem com a Tronic.
   divide-a em partes: um artigo e o preço, um pictograma e um nome.
 - **Dentro do texto**: pictogramas, códigos QR, códigos de barras (Code 128, Code 39, EAN-13), imagens e
   divisórias entram onde está o cursor, como letras.
-- **Decorações**: um coração, uma estrela, uma etiqueta e mais seis formas à volta de uma ou várias linhas.
+- **Decorações** à volta de uma ou várias linhas: uma forma que fazes tu, de um retângulo a um hexágono, uma
+  estrela ou um selo (lados, raio dos cantos, profundidade), 11 desenhos simples e 33 molduras trabalhadas.
+  A linha é cheia, tracejada, traço e ponto ou nenhuma, e "White ink" põe o interior preto. Puxas um canto
+  para mudar o tamanho.
 - **Medidas**: ao lado do papel vês a largura e a altura da célula onde estás. Carregas numa para a fixar,
   e as letras enchem a altura. Uma largura que deixe espaço cria uma célula vazia ao lado. O texto fica em
   cima, ao meio ou em baixo.

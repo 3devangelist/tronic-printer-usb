@@ -13,7 +13,7 @@ use crate::app::sticker::{QrKind, sentence};
 use crate::app::{App, LINE_DOTS, Link, Mode};
 use crate::jobs::clamp_copies;
 use crate::render::attach::{QrSize, WifiSecurity};
-use crate::render::shape::Shape;
+use crate::render::shape::{Form, Line, Shape, Size};
 use crate::render::pictures::Kind;
 use crate::render::rich::Valign;
 use crate::render::{self, Align, CodeKind, Family, FontChoice, Theme};
@@ -257,7 +257,7 @@ fn valign_control(s: &App) -> El {
 }
 
 fn ink_choice(s: &App, names: &[&'static str; 2]) -> El {
-    worded("ink", names, usize::from(s.pen().invert), |s, i| s.restyle(|p| p.invert = i == 1))
+    worded("ink", names, usize::from(s.white_ink()), |s, i| s.set_ink(i == 1))
 }
 
 fn font_control(s: &App) -> El {
@@ -353,12 +353,44 @@ fn deco_group(s: &App) -> El {
     c.child(control("undecorate", "Remove decoration", false, |s, _| s.undecorate()).w_full().child(words("Remove decoration", false)))
 }
 
+/// The settings of the shape round the line: what it is made of, its line, and its size.
 fn deco_style(s: &App) -> Option<El> {
-    // A finished frame has neither an inside to fill nor a line to thicken.
-    let d = s.deco().filter(|d| !d.shape.is_frame())?;
-    let thick = stepper("thick", d.thick.to_string(), ("Thinner line", |s| s.thicken_deco(false)), ("Thicker line", |s| s.thicken_deco(true)), 32.0);
-    let c = col().w_full().gap(GAP).child(worded("filled", &["Outline", "Filled black"], usize::from(d.filled), |s, i| s.fill_deco(i == 1)));
-    Some(c.child(row().w_full().center_y().child(words("Line thickness", false).grow(1.0)).child(thick)))
+    let d = s.deco()?;
+    let set = |name: &'static str, with: El| row().w_full().center_y().child(words(name, false).grow(1.0)).child(with);
+    let mm = |dots: f32| format!("{} mm", dots / crate::render::DOTS_PER_MM as f32);
+    let mut c = col().w_full().gap(GAP);
+    if let Shape::Made(f) = d.shape {
+        let radius = if f.radius == Form::ROUND { "Round".into() } else { format!("{} mm", f32::from(f.radius) / 2.0) };
+        c = c
+            .child(set("Sides", stepper("sides", f.sides.to_string(), ("Fewer sides", |s| s.sides_deco(false)), ("More sides", |s| s.sides_deco(true)), 74.0)))
+            .child(set("Corner radius", stepper("radius", radius, ("Sharper corners", |s| s.round_deco(false)), ("Rounder corners", |s| s.round_deco(true)), 74.0)))
+            .child(set("Depth", stepper("depth", format!("{}%", f.depth), ("Less of a star", |s| s.deepen_deco(false)), ("More of a star", |s| s.deepen_deco(true)), 74.0)));
+    }
+    // A finished frame has no line of its own, and a black shape is black to the edge.
+    if !d.shape.is_frame() && !d.filled {
+        c = c.child(worded("deco-line", &Line::ALL.map(Line::label), d.line as usize, |s, i| s.line_deco(Line::ALL[i])));
+        if d.line != Line::None {
+            c = c.child(set("Thickness", stepper("thick", mm(f32::from(d.thick)), ("Thinner line", |s| s.thicken_deco(false)), ("Thicker line", |s| s.thicken_deco(true)), 74.0)));
+        }
+        if matches!(d.line, Line::Dashed | Line::DashDot) {
+            c = c.child(set("Dash scale", stepper("scale", format!("{}%", d.scale), ("Shorter dashes", |s| s.scale_deco(false)), ("Longer dashes", |s| s.scale_deco(true)), 74.0)));
+        }
+    }
+    let [_, _, w, h] = s.deco_box().unwrap_or_default();
+    let tenth = |dots: usize| (dots as f32 / crate::render::DOTS_PER_MM as f32 * 10.0).round() / 10.0;
+    if d.shape.is_box() {
+        c = c
+            .child(set("Width", stepper("deco-w", format!("{} mm", tenth(w)), ("Narrower", |s| s.step_deco(-1, 0)), ("Wider", |s| s.step_deco(1, 0)), 74.0)))
+            .child(set("Height", stepper("deco-h", format!("{} mm", tenth(h)), ("Lower", |s| s.step_deco(0, -1)), ("Taller", |s| s.step_deco(0, 1)), 74.0)));
+    } else {
+        c = c.child(set("Size", stepper("deco-size", format!("{} x {} mm", tenth(w), tenth(h)), ("Smaller", |s| s.step_deco(-1, -1)), ("Bigger", |s| s.step_deco(1, 1)), 126.0)));
+    }
+    let on = match d.size {
+        Size::Auto => 0,
+        Size::Largest => 1,
+        Size::Fixed(..) => usize::MAX,
+    };
+    Some(c.child(worded("deco-fit", &["Automatic", "Largest"], on, |s, i| s.fit_deco(i == 1))))
 }
 
 fn length_control(s: &App) -> El {
@@ -819,6 +851,39 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
                 }
             }),
     );
+
+    // The handles of the shape: the corners, and the sides of a rectangle, which stretches.
+    if let (Some(deco), Some([bx, by, bw, bh])) = (s.deco(), s.deco_box()) {
+        const GRIP: f32 = 11.0;
+        let sides = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+        let corners = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
+        for way in corners.into_iter().chain(sides.into_iter().filter(|_| deco.shape.is_box())) {
+            let along = |from: usize, long: usize, way: i8| from as f32 + long as f32 * (f32::from(way) + 1.0) / 2.0;
+            let (x, y) = at(along(bx, bw, way.0), along(by, bh, way.1));
+            out.push(
+                el().key(format!("pull-{}-{}", way.0, way.1))
+                    .role("slider")
+                    .label("Drag to change the size of the shape".to_string())
+                    .help("Drag to change the size of the shape")
+                    .absolute(x - GRIP / 2.0, y - GRIP / 2.0)
+                    .size(GRIP, GRIP)
+                    .radius(if way.0 == 0 || way.1 == 0 { GRIP / 2.0 } else { 2.5 })
+                    .fill(coral())
+                    .border(1.5, on_accent())
+                    .cursor(Cursor::Move)
+                    .preserve_focus_on_press(true)
+                    .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| match d.phase {
+                        Phase::Down => s.pull_grab(way),
+                        Phase::Move if d.dx != 0.0 || d.dy != 0.0 => {
+                            s.pull_deco(d.dx / z, d.dy / z);
+                            tx.instant();
+                        }
+                        Phase::Move => {}
+                        Phase::Up => s.desk.pulling = None,
+                    }),
+            );
+        }
+    }
 
     let row = s.row_of(s.line_at);
     // The borders between the parts of this line, to be dragged.

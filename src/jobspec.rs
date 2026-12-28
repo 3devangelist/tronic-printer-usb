@@ -116,7 +116,8 @@ pub const FONTS: [&str; 15] = [
     "sans", "bold", "mono", "serif", "script", "old-english", "stencil", "impact", "playbill", "typewriter", "chancery", "papyrus", "ocr", "marker", "symbols",
 ];
 /// The shapes that go round a paragraph (the same list as `render::shape`; a test keeps them in step).
-pub const SHAPES: [&str; 44] = [
+pub const SHAPES: [&str; 52] = [
+    "rectangle", "rounded-rectangle", "circle", "triangle", "pentagon", "hexagon", "star", "wavy-seal",
     "cookie", "puffy-flower", "burst", "sun", "postage-stamp", "ticket",
     "tag", "chevron", "shield", "clover", "quatrefoil", "scroll-label",
     "leafy-oval", "baroque-rosette", "baroque-medallion", "arabesque", "classic-frieze-frame", "art-nouveau",
@@ -221,8 +222,10 @@ pub struct ParagraphSpec {
     pub share: String,
     /// The shape drawn round it, or "same" to be inside the one of the paragraph before.
     pub decoration: String,
-    /// The shape is black, with the text in white.
+    /// The shape is black, with the text in white. So is one round a paragraph that is `invert`.
     pub filled: bool,
+    /// Its measures and its line, as `key=value` with `;` between: see `render::shape::Deco::apply`.
+    pub shape: String,
     /// Its width and the height of its row, in millimetres. Not said, they are as big as it takes.
     pub width_mm: String,
     pub height_mm: String,
@@ -357,6 +360,7 @@ impl Job {
             .text_setting(format!("{at}share"), &p.share)
             .text_setting(format!("{at}decoration"), &p.decoration)
             .flag_setting(format!("{at}filled"), p.filled)
+            .text_setting(format!("{at}shape"), &p.shape)
             .text_setting(format!("{at}width_mm"), &p.width_mm)
             .text_setting(format!("{at}height_mm"), &p.height_mm)
             .text_setting(format!("{at}valign"), &p.valign)
@@ -378,6 +382,7 @@ impl Job {
                     share: self.text_of(&key("share")),
                     decoration: self.text_of(&key("decoration")),
                     filled: self.flag(&key("filled")),
+                    shape: self.text_of(&key("shape")),
                     width_mm: self.text_of(&key("width_mm")),
                     height_mm: self.text_of(&key("height_mm")),
                     valign: self.text_of(&key("valign")),
@@ -535,7 +540,7 @@ mod tests {
     #[test]
     fn paragraphs_and_a_code_survive_the_trip() {
         let list = vec![
-            ParagraphSpec { text: "HELLO\nWORLD".into(), font: "impact".into(), size: "24".into(), align: "center".into(), invert: true, beside: true, share: "2.5".into(), decoration: "heart".into(), filled: true, width_mm: "30".into(), height_mm: "12.5".into(), valign: "top".into(), ..ParagraphSpec::default() },
+            ParagraphSpec { text: "HELLO\nWORLD".into(), font: "impact".into(), size: "24".into(), align: "center".into(), invert: true, beside: true, share: "2.5".into(), decoration: "heart".into(), filled: true, shape: "sides=5;line=dashed".into(), width_mm: "30".into(), height_mm: "12.5".into(), valign: "top".into(), ..ParagraphSpec::default() },
             ParagraphSpec::default(),
             ParagraphSpec { text: r"C:\new = \\nas\n".into(), bold: true, ..ParagraphSpec::default() },
         ];

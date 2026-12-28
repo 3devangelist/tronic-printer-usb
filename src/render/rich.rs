@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::attach::{self, Attached, QrAttach};
 use super::draw;
 use super::inline::Drawn;
-use super::shape::{self, Deco, Fit, Shape};
+use super::shape::{self, Deco, Fit, Shape, Size, Space};
 use super::svg;
 use super::text::{self, Align, FontChoice, ObjectBox, TextOpts};
 pub use super::text::Stop;
@@ -183,7 +183,9 @@ impl Paragraph {
                 "same" => Some(list.iter().rev().find_map(|p| p.deco).ok_or_else(|| at("there is no decoration before it to go on with".into()))?),
                 name => {
                     let shape = Shape::by_id(name).ok_or_else(|| at(format!("unknown decoration '{name}' (use {}, or same)", Shape::all().map(Shape::id).collect::<Vec<_>>().join(", "))))?;
-                    Some(Deco { id: i as u32 + 1, shape, filled: spec.filled, thick: shape::USUAL_THICK })
+                    let mut deco = Deco { filled: spec.filled || spec.invert, ..Deco::new(i as u32 + 1, shape) };
+                    deco.apply(&spec.shape).map_err(at)?;
+                    Some(deco)
                 }
             };
             list.push(p);
@@ -388,8 +390,8 @@ pub fn paragraphs(width: usize, list: &[Paragraph]) -> Result<Bitmap, String> {
 }
 
 /// Where a paragraph landed: its columns, its rows, where the caret can stand in it, and the size its
-/// letters came out at, in dots.
-pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>, f32);
+/// letters came out at, in dots. Last, the left, top, width and height of the shape round it.
+pub type Spot = (Range<usize>, Range<usize>, Vec<Stop>, f32, Option<[usize; 4]>);
 
 /// The rows of a list: the paragraphs that stand side by side.
 pub fn rows_of(list: &[Paragraph]) -> Vec<Range<usize>> {
@@ -473,6 +475,15 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     // The rows of a fixed height: the tallest that is asked for in each.
     let tall_of: Vec<Option<usize>> = rows.iter().map(|r| list[r.clone()].iter().filter_map(|p| p.tall).max().map(|t| t.max(LEAST))).collect();
 
+    // The rows a shape may take: the fixed height of its part, or the paper.
+    let spaces: Vec<Space> = groups
+        .iter()
+        .map(|g| match tall_of[g.rows.start] {
+            Some(t) if g.rows.len() == 1 => Space { limit: t, locked: true },
+            _ => Space { limit: tall, locked: false },
+        })
+        .collect();
+
     // Room above and below each row. A run of one colour has it only at its ends.
     let tone = |r: usize| {
         let row = rows.get(r)?.clone();
@@ -495,7 +506,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     // What is in a row of a fixed height gets smaller until it all fits, with the shape round it.
     let mut caps: Vec<Option<usize>> = tall_of.iter().map(|t| t.map(|t| t - 2 * CELL_PAD)).collect();
     let mut turns = 0;
-    let (text_cells, inks, mut content, mut above, mut below, fits) = loop {
+    let (text_cells, inks, mut content, mut above, mut below, mut fits) = loop {
         // The ends of a shape take more of the line the taller it is, and it is as tall as the text that is
         // left room for. A frame has the room it has: its letters get smaller until they fit. So the text is
         // set again until both agree.
@@ -508,7 +519,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                 .map(|i| {
                     let Some(n) = inside[i] else { return cells[i] };
                     let g = &groups[n];
-                    let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+                    let (a, b) = g.deco.room(g.x.0, g.x.1, tries[n].0, spaces[n]);
                     let along = |x: usize| a + (x - g.x.0) * (b - a) / (g.x.1 - g.x.0).max(1);
                     (along(cells[i].0), along(cells[i].1))
                 })
@@ -538,8 +549,8 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                 .collect::<Vec<_>>();
             let mut again = false;
             for (n, g) in groups.iter().enumerate() {
-                let (shape, room) = (g.deco.shape, (g.x.1 - g.x.0).max(8));
-                match shape.rows_free(room, tall, g.deco.thick) {
+                let room = (g.x.1 - g.x.0).max(8);
+                match g.deco.rows_free(room, spaces[n]) {
                     Some(free) => {
                         if held[n] > free && tries[n].1 > 0.2 {
                             tries[n].1 *= (free as f32 / held[n] as f32).sqrt().clamp(0.7, 0.96);
@@ -547,7 +558,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                         }
                     }
                     None => {
-                        let h = shape.fit(8, held[n], room, tall, g.deco.thick).h;
+                        let h = g.deco.fit(8, held[n], room, spaces[n]).h;
                         if h > tries[n].0 + 1 && round < 8 {
                             tries[n].0 = h;
                             again = true;
@@ -575,14 +586,16 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                 }
             }
             let (a, b) = span.unwrap_or_else(|| {
-                let (a, b) = g.deco.shape.room(g.x.0, g.x.1, tries[n].0, tall, g.deco.thick);
+                let (a, b) = g.deco.room(g.x.0, g.x.1, tries[n].0, spaces[n]);
                 ((a + b) / 2 - ((b - a) / 2).min(12), (a + b) / 2 + 12)
             });
             let room = g.x.1 - g.x.0;
-            let fit = g.deco.shape.fit(b - a, held[n], room.max(8), tall, g.deco.thick);
+            let fit = g.deco.fit(b - a, held[n], room.max(8), spaces[n]);
             // Round its text, without leaving its own part of the ticket.
-            let (left, right) = g.deco.shape.room(0, fit.w, fit.h, tall, g.deco.thick);
-            let x = ((a + b) / 2).saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
+            let (left, right) = g.deco.room(0, fit.w, fit.h, spaces[n]);
+            // One with a size of its own is in the middle of its part, and the text moves inside it.
+            let middle = if g.deco.size == Size::Auto { (a + b) / 2 } else { g.x.0 + (room.saturating_sub(fit.w) + left + right) / 2 };
+            let x = middle.saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
             let gap = |r: usize| if tall_of[r].is_some() { 0 } else { DECO_GAP };
             above[first] = above[first].max(fit.above + gap(first));
             below[last] = below[last].max(fit.below + gap(last));
@@ -605,7 +618,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     // The rows left of a fixed height go over or under what is in it.
     for r in 0..rows.len() {
         let Some(spare) = tall_of[r].map(|t| t.saturating_sub(above[r] + content[r] + below[r])) else { continue };
-        let Some(g) = groups.iter().find(|g| g.rows.contains(&r)) else {
+        let Some((n, g)) = groups.iter().enumerate().find(|(_, g)| g.rows.contains(&r)) else {
             content[r] += spare;
             continue;
         };
@@ -616,6 +629,11 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         };
         above[r] += over;
         below[r] += spare - over;
+        // A rectangle that fills its part goes to the ends of the fixed rows.
+        if g.deco.shape.is_box() && g.deco.size == Size::Largest {
+            fits[n].0.above += over;
+            fits[n].0.h += spare;
+        }
     }
 
     let mut tops = Vec::with_capacity(rows.len());
@@ -633,13 +651,18 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         }
         tops[r] + above[r] + list[i].valign.over(content[r] - h)
     };
+    let box_of = |n: usize| {
+        let (fit, x) = &fits[n];
+        let r = groups[n].rows.start;
+        [*x, tops[r] + above[r] - fit.above, fit.w, fit.h]
+    };
     let mut out = Bitmap::blank_at(width, height);
     let spots: Vec<Spot> = (0..list.len())
         .map(|i| {
             let r = row_at(i);
             let (dx, dy) = (text_cells[i].0 as f32, top_of(i) as f32);
             let stops = inks[i].stops.iter().map(|s| Stop { x: s.x + dx, y: s.y + dy, ..*s }).collect();
-            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops, inks[i].px)
+            (cells[i].0..cells[i].1, tops[r]..tops[r] + above[r] + content[r] + below[r], stops, inks[i].px, inside[i].map(|n| box_of(n)))
         })
         .collect();
     for (i, (x, y, ..)) in spots.iter().enumerate() {
@@ -650,7 +673,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     for (g, (fit, x)) in groups.iter().zip(&fits) {
         let r = g.rows.start;
         let y = tops[r] + above[r] - fit.above;
-        draw::or_at(&mut out, &shape::draw(g.deco.shape, fit.w, fit.h, g.deco.filled, g.deco.thick)?, *x as i32, y as i32);
+        draw::or_at(&mut out, &shape::draw(&g.deco, fit.w, fit.h)?, *x as i32, y as i32);
     }
     for (i, Ink { bitmap: ink, boxes, .. }) in inks.iter().enumerate() {
         let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.dark());
@@ -681,7 +704,7 @@ pub fn sheet(list: &[Paragraph]) -> Result<(Bitmap, Vec<Spot>), String> {
 /// The spots moved by `dx`, `dy`.
 fn moved(spots: Vec<Spot>, dx: usize, dy: usize) -> Vec<Spot> {
     let shift = |s: Stop| Stop { x: s.x + dx as f32, y: s.y + dy as f32, ..s };
-    spots.into_iter().map(|(x, y, stops, px)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect(), px)).collect()
+    spots.into_iter().map(|(x, y, stops, px, round)| (x.start + dx..x.end + dx, y.start + dy..y.end + dy, stops.into_iter().map(shift).collect(), px, round.map(|[x, y, w, h]| [x + dx, y + dy, w, h]))).collect()
 }
 
 /// White rows between a decoration and what is above and below it.
@@ -718,7 +741,7 @@ pub fn fixed_length(list: &[Paragraph]) -> usize {
 pub fn along(list: &[Paragraph], length: Option<usize>) -> Result<(Bitmap, Vec<Spot>), String> {
     let mut scale = 1.0_f32;
     loop {
-        let smaller: Vec<Paragraph> = list.iter().map(|p| Paragraph { px: p.px * scale, tall: p.tall.map(|t| (t as f32 * scale) as usize), ..p.clone() }).collect();
+        let smaller: Vec<Paragraph> = list.iter().map(|p| Paragraph { px: p.px * scale, tall: p.tall.map(|t| (t as f32 * scale) as usize), deco: p.deco.map(|d| d.shrunk(scale, WIDTH_DOTS - 2 * BAND_PAD)), ..p.clone() }).collect();
         let long = match length {
             Some(l) => l,
             None => {
@@ -754,7 +777,7 @@ fn natural_length(list: &[Paragraph]) -> Result<usize, String> {
             }
             let mut need = p.natural_width(WIDTH_DOTS - 2 * BAND_PAD)?.max(LEAST);
             if let Some(d) = p.deco {
-                need = d.shape.width_for(need, WIDTH_DOTS - 2 * BAND_PAD, d.thick);
+                need = d.width_for(need, Space { limit: p.tall.unwrap_or(WIDTH_DOTS - 2 * BAND_PAD), locked: p.tall.is_some() });
             }
             // Rounding a share must not cost a word its line.
             free = free.max((need as f32 * all / share(p)).ceil() as usize + 2);
@@ -932,7 +955,7 @@ mod tests {
     }
 
     fn heart(id: u32, filled: bool) -> Option<Deco> {
-        Some(Deco { id, shape: shape::Shape::named("heart"), filled, thick: 4 })
+        Some(Deco { filled, ..Deco::new(id, shape::Shape::named("heart")) })
     }
 
     #[test]
@@ -1098,11 +1121,29 @@ mod tests {
 
     #[test]
     fn a_shape_fits_in_a_fixed_height_with_its_text() {
-        for shape in [shape::Shape::named("ticket"), shape::Shape::named("cookie"), shape::Shape::named("art-nouveau")] {
-            let deco = Some(Deco { id: 1, shape, filled: false, thick: 4 });
+        for shape in ["ticket", "cookie", "art-nouveau", "rectangle", "circle", "star"].map(shape::Shape::named) {
+            let deco = Some(Deco::new(1, shape));
             let p = Paragraph { tall: Some(160), fit: true, deco, ..Paragraph::new("Sal") };
             assert_eq!(heights(&[p]), [160], "{}", shape.id());
         }
+    }
+
+    #[test]
+    fn a_shape_has_the_size_it_is_given_inside_its_part() {
+        let boxed = |size, shape: &str, wide, tall| {
+            let deco = Some(Deco { size, ..Deco::new(1, shape::Shape::named(shape)) });
+            sheet(&[Paragraph { deco, wide, tall, fit: tall.is_some(), ..Paragraph::new("Sal") }]).unwrap().1[0].clone()
+        };
+        let cell = (Some(154), Some(240));
+        let auto = boxed(Size::Auto, "shield", None, None).4.unwrap();
+        let bigger = boxed(Size::Fixed(240, 0), "shield", None, None);
+        assert!(bigger.4.unwrap()[2] == 240 && auto[2] < 240, "{auto:?}");
+        assert!(bigger.1.len() > 280, "the row grows with its shape: {:?}", bigger.1);
+        // In a fixed part it stops at the edge, and the part keeps its height.
+        let most = boxed(Size::Fixed(300, 0), "shield", cell.0, cell.1);
+        assert_eq!((most.1.len(), most.4.unwrap()[2]), (240, 154));
+        assert_eq!(boxed(Size::Largest, "rectangle", cell.0, cell.1).4, Some([0, 0, 154, 240]));
+        assert_eq!(boxed(Size::Fixed(100, 80), "rectangle", cell.0, cell.1).4, Some([27, 80, 100, 80]));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::render::pictures::{self, Kind};
 use crate::render::attach::{QrAttach, QrPlace, QrSize};
 use crate::render::inline::{MAX_PICTURE_MM, Object};
 use crate::render::rich::{self, Spot, Stop};
-use crate::render::shape::{self, Deco, Shape};
+use crate::render::shape::{self, Deco, Form, Shape, Size};
 use crate::render::{self, Align, CodeKind, Family, TextOpts, Theme};
 
 /// The most parts a line is divided into: a sixth would be 8 mm wide.
@@ -119,7 +119,7 @@ impl Template {
                 out
             }
             Template::Gift => {
-                let deco = Some(Deco { id: 1, shape: Shape::named("art-nouveau"), filled: false, thick: shape::USUAL_THICK });
+                let deco = Some(Deco::new(1, Shape::named("art-nouveau")));
                 vec![
                     Line { deco, ..line("To", 14.0, false, Align::Center) },
                     Line { deco, ..line("Name", 22.0, true, Align::Center) },
@@ -153,6 +153,8 @@ pub struct Desk {
     pub pressed: Option<usize>,
     /// A border between two parts being dragged: the part after it, and the first part's columns.
     pub border: Option<(usize, f32)>,
+    /// A shape being pulled by one of its handles: the box it had, and which way the handle is.
+    pub pulling: Option<([usize; 4], (i8, i8))>,
     /// The measure being typed beside the paper, and what is typed.
     pub measuring: Option<Measure>,
     pub measure_text: TextEdit,
@@ -202,6 +204,7 @@ impl Default for Desk {
             lying: false,
             pressed: None,
             border: None,
+            pulling: None,
             measuring: None,
             measure_text: TextEdit::new(""),
             barcode: TextEdit::new(""),
@@ -855,12 +858,13 @@ impl App {
         let picked: Vec<Option<Deco>> = self.lines.iter().filter(|l| l.picked).map(|l| l.deco).collect();
         let same = picked.first().copied().flatten().filter(|d| picked.iter().all(|p| p.is_some_and(|p| p.id == d.id)));
         if same.is_some() {
-            self.redecorate(|d| *d = d.map(|d| Deco { shape, ..d }));
+            self.change_deco(|d| d.with_shape(shape));
             return;
         }
         let id = self.lines.iter().filter_map(|l| l.deco).map(|d| d.id).max().unwrap_or(0) + 1;
-        let look = self.deco().unwrap_or(Deco { id, shape, filled: false, thick: shape::USUAL_THICK });
-        self.lines.iter_mut().filter(|l| l.picked).for_each(|l| l.deco = Some(Deco { id, shape, ..look }));
+        // A black part goes on being black, inside the shape.
+        let look = self.deco().map_or(Deco { filled: self.pen().invert, ..Deco::new(id, shape) }, |d| Deco { id, ..d.with_shape(shape) });
+        self.lines.iter_mut().filter(|l| l.picked).for_each(|l| l.deco = Some(look));
         self.touch();
     }
 
@@ -868,14 +872,136 @@ impl App {
         self.redecorate(|d| *d = None);
     }
 
-    pub fn fill_deco(&mut self, filled: bool) {
-        self.redecorate(|d| *d = d.map(|d| Deco { filled, ..d }));
+    fn change_deco(&mut self, change: impl Fn(Deco) -> Deco) {
+        self.redecorate(|d| *d = d.map(&change));
+    }
+
+    /// White letters on black, or black on white. In a shape it is the shape that turns black, whole.
+    pub fn set_ink(&mut self, white: bool) {
+        self.restyle(|p| p.invert = white);
+        let ids: Vec<u32> = self.lines.iter().filter(|l| l.picked).filter_map(|l| l.deco).map(|d| d.id).collect();
+        for l in self.lines.iter_mut() {
+            if let Some(d) = l.deco.as_mut().filter(|d| ids.contains(&d.id)) {
+                d.filled = white;
+                l.pen.invert = white;
+            }
+        }
+    }
+
+    /// The letters being typed are white.
+    pub fn white_ink(&self) -> bool {
+        self.deco().map_or(self.pen().invert, |d| d.dark())
     }
 
     pub fn thicken_deco(&mut self, up: bool) {
-        self.redecorate(|d| {
-            *d = d.map(|d| Deco { thick: if up { d.thick + 1 } else { d.thick.saturating_sub(1) }.clamp(shape::MIN_THICK, shape::MAX_THICK), ..d });
+        self.change_deco(|d| Deco { thick: step(d.thick, 1, up).clamp(shape::MIN_THICK, shape::MAX_THICK), ..d });
+    }
+
+    pub fn line_deco(&mut self, line: shape::Line) {
+        self.change_deco(|d| Deco { line, ..d });
+    }
+
+    pub fn scale_deco(&mut self, up: bool) {
+        self.change_deco(|d| Deco { scale: step(d.scale, 25, up).clamp(shape::LEAST_SCALE, shape::MOST_SCALE), ..d });
+    }
+
+    fn reform_deco(&mut self, change: impl Fn(Form) -> Form) {
+        self.change_deco(|d| match d.shape {
+            Shape::Made(form) => d.with_shape(Shape::Made(change(form).tame())),
+            _ => d,
         });
+    }
+
+    pub fn sides_deco(&mut self, up: bool) {
+        self.reform_deco(|f| Form { sides: step(f.sides, 1, up), ..f });
+    }
+
+    /// Half a millimetre at a time, and past the last one as round as it goes.
+    pub fn round_deco(&mut self, up: bool) {
+        self.reform_deco(|f| Form { radius: if f.radius > Form::MOST_RADIUS && !up { Form::MOST_RADIUS } else { step(f.radius, 1, up) }, ..f });
+    }
+
+    pub fn deepen_deco(&mut self, up: bool) {
+        self.reform_deco(|f| Form { depth: step(f.depth, 5, up), ..f });
+    }
+
+    // ---- the size of a shape ---------------------------------------------------------------------------
+
+    /// Where the shape round the line being typed is on the label: left, top, width and height.
+    pub fn deco_box(&self) -> Option<[usize; 4]> {
+        self.deco()?;
+        self.desk.spots.get(self.line_at)?.4
+    }
+
+    /// Round its text, or as big as there is room for.
+    pub fn fit_deco(&mut self, largest: bool) {
+        let size = if largest { Size::Largest } else { Size::Auto };
+        self.change_deco(|d| Deco { size, ..d });
+    }
+
+    /// A millimetre more or less across and down, from the size it is drawn at.
+    pub fn step_deco(&mut self, across: i32, down: i32) {
+        let Some([_, _, w, h]) = self.deco_box() else { return };
+        let to = |dots: usize, by: i32| {
+            let mm = dots as f32 / render::DOTS_PER_MM as f32;
+            let mm = if by > 0 { (mm + 0.05).floor() + 1.0 } else { (mm - 0.05).ceil() - 1.0 };
+            if by == 0 { dots } else { (mm.max(1.0) * render::DOTS_PER_MM as f32) as usize }
+        };
+        self.size_deco(to(w, across), to(h, down));
+    }
+
+    /// Give the shape a size in dots. Its part grows with it, up to the paper; a fixed part does not.
+    pub fn size_deco(&mut self, wide: usize, tall: usize) {
+        let (Some(deco), Some(spot)) = (self.deco(), self.desk.spots.get(self.line_at)) else { return };
+        let part = spot.0.len();
+        let row = self.row_of(self.line_at);
+        let alone = self.lines.iter().filter(|l| l.deco.is_some_and(|d| d.id == deco.id)).count() == 1;
+        let line = &self.lines[self.line_at];
+        let (paper, roll) = if self.desk.turned { (rich::MAX_LENGTH, WIDTH_DOTS) } else { (WIDTH_DOTS, rich::MAX_LENGTH) };
+        let down = line.tall.filter(|_| alone).map_or(roll, usize::from);
+        // What the other parts of the line leave it: they keep room for a letter.
+        let free: Vec<usize> = row.clone().filter(|i| *i != self.line_at && self.lines[*i].wide.is_none()).collect();
+        let shared: usize = row.clone().filter(|i| self.lines[*i].wide.is_none()).filter_map(|i| self.desk.spots.get(i)).map(|s| s.0.len()).sum();
+        let grows = alone && line.wide.is_none();
+        let most = match (grows, self.desk.turned) {
+            (true, true) if self.desk.length_mm.is_none() => paper,
+            (true, _) => shared.saturating_sub(free.len() * rich::LEAST).max(part),
+            // A shape round several parts has the room it has.
+            (false, _) if alone => part,
+            _ => paper,
+        };
+        let mut wide = wide.clamp(usize::from(shape::LEAST_WIDE), most.max(usize::from(shape::LEAST_WIDE)));
+        if !deco.shape.is_box() {
+            wide = wide.min((deco.shape.ratio(wide as f32) * down as f32) as usize);
+        }
+        let tall = tall.clamp(usize::from(shape::LEAST_WIDE), down);
+        if grows && !self.desk.turned && !free.is_empty() && wide > part && wide < shared {
+            let theirs: f32 = free.iter().map(|i| self.lines[*i].share).sum();
+            self.lines[self.line_at].share = theirs * wide as f32 / (shared - wide) as f32;
+        }
+        self.change_deco(|d| Deco { size: Size::Fixed(wide as u16, tall as u16), ..d });
+    }
+
+    /// Take hold of a handle of the shape: -1, 0 or 1 across and down from its middle.
+    pub fn pull_grab(&mut self, way: (i8, i8)) {
+        self.desk.pulling = self.deco_box().map(|b| (b, way));
+    }
+
+    /// The handle was pulled `dx`, `dy` dots from where it was.
+    pub fn pull_deco(&mut self, dx: f32, dy: f32) {
+        let (Some(([_, _, w, h], way)), Some(deco)) = (self.desk.pulling, self.deco()) else { return };
+        // It is in the middle of its part, so it grows to both sides. A row that is not fixed grows down.
+        let both = if self.lines[self.line_at].tall.is_some() { 2.0 } else { 1.0 };
+        let wide = w as f32 + 2.0 * dx * f32::from(way.0);
+        let tall = h as f32 + both * dy * f32::from(way.1);
+        let wide = if deco.shape.is_box() {
+            wide
+        } else {
+            // The corner follows the way the hand went most.
+            let by_height = tall * w as f32 / h.max(1) as f32;
+            if (by_height - w as f32).abs() > (wide - w as f32).abs() { by_height } else { wide }
+        };
+        self.size_deco(wide.max(1.0) as usize, tall.max(1.0) as usize);
     }
 
     // ---- codes and pictures in the text --------------------------------------------------------------
@@ -1368,6 +1494,11 @@ fn at_least(b: Bitmap, rows: usize) -> Bitmap {
     if more == 0 { b } else { render::draw::pad(&b, 0, more) }
 }
 
+/// One step of `by` up or down, no lower than nothing.
+fn step(from: u8, by: u8, up: bool) -> u8 {
+    if up { from.saturating_add(by) } else { from.saturating_sub(by) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1578,12 +1709,78 @@ mod tests {
         // From one of its lines the whole shape changes.
         s.pick_line(1);
         s.decorate(Shape::named("shield"));
-        s.fill_deco(true);
+        s.set_ink(true);
         s.thicken_deco(true);
         let d = s.lines[0].deco.unwrap();
         assert_eq!((d.id, d.shape, d.filled, d.thick), (id, Shape::named("shield"), true, shape::USUAL_THICK + 1));
+        assert!(s.lines[0].pen.invert && s.lines[1].pen.invert && !s.lines[2].pen.invert, "the whole shape turns black");
         s.undecorate();
         assert!(s.lines.iter().all(|l| l.deco.is_none()));
+    }
+
+    #[test]
+    fn one_shape_goes_from_a_rectangle_to_a_star() {
+        let mut s = desk("Mel");
+        s.decorate(Shape::named("rectangle"));
+        s.refresh();
+        assert_eq!(s.deco_box().unwrap()[2], WIDTH_DOTS, "a rectangle fills its part");
+        s.sides_deco(true);
+        s.refresh();
+        assert_eq!((s.deco().unwrap().shape, s.deco().unwrap().size), (Shape::named("pentagon"), Size::Auto));
+        for _ in 0..8 {
+            s.deepen_deco(true);
+        }
+        assert_eq!(s.deco().unwrap().shape, Shape::named("star"));
+        for _ in 0..40 {
+            s.round_deco(true);
+            s.deepen_deco(true);
+            s.sides_deco(true);
+        }
+        assert_eq!(s.deco().unwrap().shape, Shape::Made(Form { sides: 24, radius: Form::ROUND, depth: 80 }));
+        s.round_deco(false);
+        assert!(matches!(s.deco().unwrap().shape, Shape::Made(Form { radius: Form::MOST_RADIUS, .. })));
+        s.refresh();
+        assert!(s.composed.is_ok());
+    }
+
+    #[test]
+    fn a_shape_is_pulled_bigger_and_stays_in_a_fixed_part() {
+        let mut s = desk("Mel");
+        s.decorate(Shape::named("shield"));
+        s.refresh();
+        let [_, _, w, h] = s.deco_box().unwrap();
+        s.pull_grab((1, 1));
+        s.pull_deco(40.0, 0.0);
+        s.refresh();
+        let [_, _, wide, tall] = s.deco_box().unwrap();
+        assert_eq!(wide, w + 80);
+        assert!((wide as f32 / tall as f32 - w as f32 / h as f32).abs() < 0.03, "whole: {w}x{h}, {wide}x{tall}");
+        s.step_deco(1, 1);
+        s.refresh();
+        assert_eq!(s.deco_box().unwrap()[2] % render::DOTS_PER_MM, 0, "whole millimetres");
+        s.pull_deco(5000.0, 0.0);
+        s.refresh();
+        assert_eq!(s.deco_box().unwrap()[2], WIDTH_DOTS);
+        s.fix_width(154);
+        s.fix_height(240);
+        s.pull_deco(5000.0, 5000.0);
+        s.refresh();
+        assert_eq!((s.deco_box().unwrap()[2], dots(&s)[0]), (154, (154, 240)));
+        s.fit_deco(false);
+        s.refresh();
+        assert!(s.deco_box().unwrap()[2] <= 154);
+    }
+
+    #[test]
+    fn a_part_gets_wider_with_its_shape() {
+        let mut s = desk("Mel");
+        s.divide_line();
+        s.pick_line(0);
+        s.decorate(Shape::named("circle"));
+        s.refresh();
+        s.size_deco(280, 280);
+        s.refresh();
+        assert_eq!((s.deco_box().unwrap()[2], dots(&s)[0].0), (280, 280));
     }
 
     #[test]
