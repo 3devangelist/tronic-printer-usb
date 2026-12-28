@@ -239,6 +239,17 @@ fn valign_button(s: &App) -> El {
     })
 }
 
+/// What an empty label says.
+const HINT: &str = "Write here";
+
+/// The size of the hint in a line `tall` with `room` beside the caret, or none where nobody could read it.
+fn hint_size(tall: f32, room: f32) -> Option<f32> {
+    /// How wide the hint is for each point of its size, with a little over.
+    const WIDE: f32 = 5.0;
+    let size = (tall * 0.72).clamp(11.0, 40.0).min(room / WIDE);
+    (size >= 8.0).then_some(size)
+}
+
 fn valign_control(s: &App) -> El {
     let on = s.pen().valign as usize;
     let faces = VALIGNS.iter().enumerate().map(|(i, (sign, name))| (icon(sign, 16.0).color(inked(i == on)), *name)).collect();
@@ -777,8 +788,13 @@ fn writing(s: &App, x0: f32, y0: f32, z: f32) -> Vec<El> {
         let (x, y) = at(stop.x, stop.y);
         out.push(el().key("sheet-caret").absolute(x - 1.0, y).size(2.0, (stop.h * z).max(8.0)).fill(if dark { paper() } else { paper_ink() }).a11y_hidden().inert());
         if s.lines.iter().all(|l| l.text.text.is_empty()) {
-            let size = (stop.h * z * 0.72).clamp(11.0, 40.0);
-            out.push(text("Write here".to_string()).key("write-here").font(TextStyle::new(size, 400.0)).color(paper_ink().alpha(0.38)).absolute(x + 5.0, y).a11y_hidden().inert());
+            // As the letters would, it gets smaller in a thin part, clear of a shape round it.
+            let spot = s.desk.spots.get(s.line_at).map_or(0..0, |spot| spot.0.clone());
+            let room = (spot.end as f32 - stop.x - (stop.x - spot.start as f32).max(0.0)) * z - 5.0;
+            if let Some(size) = hint_size(stop.h * z, room) {
+                let y = y + ((stop.h * z).min(40.0 / 0.72) - size / 0.72) / 2.0;
+                out.push(text(HINT.to_string()).key("write-here").font(TextStyle::new(size, 400.0)).color(paper_ink().alpha(0.38)).absolute(x + 5.0, y).a11y_hidden().inert());
+            }
         }
     }
 
@@ -1488,6 +1504,13 @@ mod tests {
                 assert!(x >= 0.0 && y >= 0.0 && x + w <= size.0 + 0.5 && y + h <= size.1 + 0.5, "{panel:?} at {size:?}: {:?}", [x, y, w, h]);
             }
         }
+    }
+
+    #[test]
+    fn the_hint_stays_in_a_thin_part() {
+        assert_eq!(hint_size(60.0, 600.0), Some(40.0));
+        assert_eq!(hint_size(60.0, 100.0), Some(20.0));
+        assert_eq!(hint_size(60.0, 20.0), None);
     }
 
     #[test]
