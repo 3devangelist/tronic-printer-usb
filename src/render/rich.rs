@@ -506,7 +506,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
     // What is in a row of a fixed height gets smaller until it all fits, with the shape round it.
     let mut caps: Vec<Option<usize>> = tall_of.iter().map(|t| t.map(|t| t - 2 * CELL_PAD)).collect();
     let mut turns = 0;
-    let (text_cells, inks, mut content, mut above, mut below, mut fits) = loop {
+    let (text_cells, inks, mut content, mut above, mut below, mut fits, own) = loop {
         // The ends of a shape take more of the line the taller it is, and it is as tall as the text that is
         // left room for. A frame has the room it has: its letters get smaller until they fit. So the text is
         // set again until both agree.
@@ -532,7 +532,14 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
                 let cap = caps[row_at(i)].map(|c| ((c as f32 * scale) as usize).max(1));
                 inks.push(if scale < 1.0 { Paragraph { px: list[i].px * scale, ..list[i].clone() }.ink(wide, tall, cap)? } else { list[i].ink(wide, tall, cap)? });
             }
-            content = rows.iter().map(|r| r.clone().map(|i| inks[i].bitmap.height).max().unwrap_or(0)).collect::<Vec<usize>>();
+            // Beside a shape, what is outside it does not make it any taller.
+            content = rows
+                .iter()
+                .map(|r| {
+                    let shaped = r.clone().any(|i| inside[i].is_some());
+                    r.clone().filter(|i| !shaped || inside[*i].is_some()).map(|i| inks[i].bitmap.height).max().unwrap_or(0)
+                })
+                .collect::<Vec<usize>>();
             // A row in the middle of a shape is as tall as it was fixed; the first and the last share their
             // height with the edge of the shape, further down.
             for r in 0..rows.len() {
@@ -542,8 +549,13 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
             }
             held = groups
                 .iter()
-                .map(|g| {
+                .enumerate()
+                .map(|(n, g)| {
                     let (first, last) = (g.rows.start, g.rows.end - 1);
+                    if first == last {
+                        // Two shapes side by side are each as tall as their own text.
+                        return rows[first].clone().filter(|i| inside[*i] == Some(n)).map(|i| inks[i].bitmap.height).max().unwrap_or(0);
+                    }
                     g.rows.clone().map(|r| content[r] + (if r > first { bare[r].0 } else { 0 }) + (if r < last { bare[r].1 } else { 0 })).sum::<usize>()
                 })
                 .collect::<Vec<_>>();
@@ -576,6 +588,8 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
 
         // Each decoration takes the size of its text, and pushes the rows round it apart.
         let mut fits: Vec<(Fit, usize)> = Vec::with_capacity(groups.len());
+        // How far down its row the text of each shape begins, and how tall it is.
+        let mut own: Vec<(usize, usize)> = Vec::with_capacity(groups.len());
         for (n, g) in groups.iter().enumerate() {
             let (first, last) = (g.rows.start, g.rows.end - 1);
             let mut span: Option<(usize, usize)> = None;
@@ -597,9 +611,21 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
             let middle = if g.deco.size == Size::Auto { (a + b) / 2 } else { g.x.0 + (room.saturating_sub(fit.w) + left + right) / 2 };
             let x = middle.saturating_sub((left + right) / 2).clamp(g.x.0, g.x.1.saturating_sub(fit.w).max(g.x.0));
             let gap = |r: usize| if tall_of[r].is_some() { 0 } else { DECO_GAP };
-            above[first] = above[first].max(fit.above + gap(first));
-            below[last] = below[last].max(fit.below + gap(last));
+            let less = if first == last { content[first] - held[n] } else { 0 };
+            above[first] = above[first].max((fit.above + gap(first)).saturating_sub(less / 2));
+            below[last] = below[last].max((fit.below + gap(last)).saturating_sub(less - less / 2));
+            own.push((less / 2, held[n]));
             fits.push((fit, x));
+        }
+        // Bigger letters beside a shape, in a row that is not fixed, make room for themselves.
+        for i in (0..list.len()).filter(|i| inside[*i].is_none()) {
+            let r = row_at(i);
+            let more = inks[i].bitmap.height.saturating_sub(content[r]);
+            if tall_of[r].is_none() && more > 0 {
+                let over = list[i].valign.over(more);
+                above[r] = above[r].max(bare[r].0 + over);
+                below[r] = below[r].max(bare[r].1 + more - over);
+            }
         }
         let mut tight = false;
         for r in 0..rows.len() {
@@ -612,7 +638,7 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         }
         turns += 1;
         if !tight || turns > 24 {
-            break (text_cells, inks, content, above, below, fits);
+            break (text_cells, inks, content, above, below, fits, own);
         }
     };
     // The rows left of a fixed height go over or under what is in it.
@@ -649,12 +675,16 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
             let all = above[r] + content[r] + below[r];
             return tops[r] + CELL_PAD + list[i].valign.over(all.saturating_sub(2 * CELL_PAD + h));
         }
-        tops[r] + above[r] + list[i].valign.over(content[r] - h)
+        match inside[i] {
+            Some(n) if groups[n].rows.len() == 1 => tops[r] + above[r] + own[n].0 + list[i].valign.over(own[n].1 - h),
+            _ if h > content[r] => tops[r] + above[r] - list[i].valign.over(h - content[r]),
+            _ => tops[r] + above[r] + list[i].valign.over(content[r] - h),
+        }
     };
     let box_of = |n: usize| {
         let (fit, x) = &fits[n];
         let r = groups[n].rows.start;
-        [*x, tops[r] + above[r] - fit.above, fit.w, fit.h]
+        [*x, (tops[r] + above[r] + own[n].0).saturating_sub(fit.above), fit.w, fit.h]
     };
     let mut out = Bitmap::blank_at(width, height);
     let spots: Vec<Spot> = (0..list.len())
@@ -670,10 +700,9 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
             draw::fill_rect(&mut out, x.start, y.start, x.end - 1, y.end - 1);
         }
     }
-    for (g, (fit, x)) in groups.iter().zip(&fits) {
-        let r = g.rows.start;
-        let y = tops[r] + above[r] - fit.above;
-        draw::or_at(&mut out, &shape::draw(&g.deco, fit.w, fit.h)?, *x as i32, y as i32);
+    for (n, g) in groups.iter().enumerate() {
+        let [x, y, w, h] = box_of(n);
+        draw::or_at(&mut out, &shape::draw(&g.deco, w, h)?, x as i32, y as i32);
     }
     for (i, Ink { bitmap: ink, boxes, .. }) in inks.iter().enumerate() {
         let dark = inside[i].map_or(list[i].invert, |g| groups[g].deco.dark());
@@ -1144,6 +1173,27 @@ mod tests {
         assert_eq!((most.1.len(), most.4.unwrap()[2]), (240, 154));
         assert_eq!(boxed(Size::Largest, "rectangle", cell.0, cell.1).4, Some([0, 0, 154, 240]));
         assert_eq!(boxed(Size::Fixed(100, 80), "rectangle", cell.0, cell.1).4, Some([27, 80, 100, 80]));
+    }
+
+    #[test]
+    fn what_is_beside_a_shape_does_not_change_it() {
+        let hexagon = shape::Shape::named("hexagon");
+        let deco = Some(Deco::new(1, hexagon));
+        let round = |list: &[Paragraph]| sheet(list).unwrap().1[0].clone();
+        // The empty part that comes with a fixed width, made to fill the height like its neighbour.
+        let one = Paragraph { deco, wide: Some(200), tall: Some(240), fit: true, ..Paragraph::new("Mel") };
+        let empty = Paragraph { beside: true, tall: Some(240), fit: true, ..Paragraph::new("") };
+        let spot = round(&[one, empty]);
+        let [_, _, w, h] = spot.4.unwrap();
+        assert!((w as f32 / h as f32 - hexagon.ratio(w as f32)).abs() < 0.03, "not pulled out of shape: {w}x{h}");
+        assert!(spot.3 > 40.0, "the letters fill it: {}", spot.3);
+        // Tall letters beside it, and another shape with more in it.
+        let small = Paragraph { deco, ..Paragraph::new("Sal") };
+        let alone = round(&[small.clone()]).4.unwrap();
+        let big = Paragraph { beside: true, px: 150.0, ..Paragraph::new("A") };
+        assert_eq!(round(&[small.clone(), big.clone()]).4.unwrap()[2..], alone[2..]);
+        let other = Paragraph { deco: Some(Deco::new(2, shape::Shape::named("rectangle"))), px: 80.0, ..big };
+        assert_eq!(round(&[small, other]).4.unwrap()[2..], alone[2..]);
     }
 
     #[test]

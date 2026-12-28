@@ -579,8 +579,7 @@ fn open_panel(s: &App, wide: bool) -> Option<El> {
         Panel::Qr => ("add-qr", 300.0, qr_form(s)),
         Panel::Barcode => ("add-barcode", 300.0, barcode_form(s)),
         Panel::Shapes => {
-            let c = col().w_full().gap(GAP).child(small("It goes round the line you are on. Shift and a click on the paper pick more lines first.")).child(shapes_grid(s));
-            let c = c.children(deco_style(s));
+            let c = col().w_full().gap(GAP).child(small("It goes round the line you are on. Shift and a click on the paper pick more lines first.")).children(deco_style(s)).child(shapes_grid(s));
             ("add-shape", 314.0, if s.deco().is_some() { c.child(control("undecorate-here", "Remove decoration", false, |s, _| s.undecorate()).w_full().child(words("Remove decoration", false))) } else { c })
         }
         Panel::Fonts => ("font", 340.0, fonts_panel(s)),
@@ -1173,10 +1172,11 @@ fn side(s: &App) -> El {
             c = c.child(line_group(s));
         }
         if several || s.deco().is_some() {
-            c = c.child(deco_group(s));
+            // Before the shapes, which are many: under them nobody would find it.
             if let Some(look) = deco_style(s) {
-                c = c.child(group("Style").child(look));
+                c = c.child(group("This decoration").key("deco-style").child(look));
             }
+            c = c.child(deco_group(s));
         }
         if several {
             c = c.child(line_group(s));
