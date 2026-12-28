@@ -228,10 +228,20 @@ fn align_control(s: &App) -> El {
     choices("align", faces, on, |s, i| s.restyle(|p| p.align = ALIGNS[i]))
 }
 
+static VALIGNS: [(&Icon, &str); 3] = [(&TOP, "Top"), (&MIDDLE, "Middle"), (&BOTTOM, "Bottom")];
+
+/// The same in one button for the narrow bar: each press goes to the next place.
+fn valign_button(s: &App) -> El {
+    let (sign, name) = VALIGNS[s.pen().valign as usize];
+    square("valign", &format!("Up or down in the line: {name}"), icon(sign, 16.0).color(ink()).a11y_hidden(), false, |s| {
+        let next = Valign::ALL[(s.pen().valign as usize + 1) % 3];
+        s.restyle(|p| p.valign = next);
+    })
+}
+
 fn valign_control(s: &App) -> El {
     let on = s.pen().valign as usize;
-    let signs = [(&TOP, "Top"), (&MIDDLE, "Middle"), (&BOTTOM, "Bottom")];
-    let faces = signs.iter().enumerate().map(|(i, (sign, name))| (icon(sign, 16.0).color(inked(i == on)), *name)).collect();
+    let faces = VALIGNS.iter().enumerate().map(|(i, (sign, name))| (icon(sign, 16.0).color(inked(i == on)), *name)).collect();
     choices("valign", faces, on, |s, i| s.restyle(|p| p.valign = Valign::ALL[i]))
 }
 
@@ -1124,7 +1134,7 @@ fn lower_bar(s: &App) -> El {
         bar.child(size_control(s, 56.0))
             .child(bold_control(s))
             .child(align_control(s))
-            .child(valign_control(s))
+            .child(valign_button(s))
             .child(ink_choice(s, &["Black", "White"]))
             .child(font_control(s).w(124.0))
             .child(row().grow(1.0))
