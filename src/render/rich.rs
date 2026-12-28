@@ -480,7 +480,8 @@ fn paragraphs_mapped(width: usize, list: &[Paragraph], tall: usize) -> Result<(B
         .iter()
         .map(|g| match tall_of[g.rows.start] {
             Some(t) if g.rows.len() == 1 => Space { limit: t, locked: true },
-            _ => Space { limit: tall, locked: false },
+            // Round several rows that are all fixed, no taller than all of them.
+            _ => Space { limit: tall_of[g.rows.clone()].iter().copied().sum::<Option<usize>>().unwrap_or(tall), locked: false },
         })
         .collect();
 

@@ -492,7 +492,7 @@ impl App {
             if !self.room_for(row.len()) {
                 return;
             }
-            let new: Vec<Line> = row.clone().map(|i| Line { text: TextEdit::new(""), ..self.lines[i].like() }).collect();
+            let new: Vec<Line> = row.clone().map(|i| self.fresh(i, row.end)).collect();
             self.lines.splice(row.end..row.end, new);
             self.pick_line(row.end);
             return;
@@ -500,6 +500,7 @@ impl App {
         if !self.room_for(1) {
             return;
         }
+        let fresh = self.fresh(at, at + 1);
         let line = &mut self.lines[at];
         let (a, b) = line.text.range();
         let after = line.words_in(b, line.text.text.len());
@@ -507,7 +508,7 @@ impl App {
             line.text.set_selection(a, line.text.text.len());
             line.text.insert("");
         }
-        let new = Line { text: Line::new(&after, line.pen).text, ..line.like() };
+        let new = Line { text: Line::new(&after, line.pen).text, ..fresh };
         self.lines.insert(at + 1, new);
         self.place_caret(at + 1, 0);
     }
@@ -608,6 +609,19 @@ impl App {
         true
     }
 
+    /// An empty line like `index`, to go in before `next`. A decoration stays where it was put, and its
+    /// white ink with it; only a line that goes in the middle of one is in it too.
+    fn fresh(&self, index: usize, next: usize) -> Line {
+        let mut new = self.lines[index].like();
+        if let Some(deco) = new.deco {
+            if !self.lines[next..].iter().any(|l| l.deco.is_some_and(|d| d.id == deco.id)) {
+                new.deco = None;
+                new.pen.invert = false;
+            }
+        }
+        new
+    }
+
     /// Another part beside the line being typed. After a word on the left it is set to the right, where a
     /// price goes.
     pub fn divide_line(&mut self) {
@@ -621,7 +635,7 @@ impl App {
         if !self.room_for(1) {
             return;
         }
-        let mut new = Line { text: TextEdit::new(""), beside: true, wide: None, filler: false, ..self.lines[at].like() };
+        let mut new = Line { beside: true, wide: None, filler: false, ..self.fresh(at, at + 1) };
         if new.pen.align == Align::Left {
             new.pen.align = Align::Right;
         }
@@ -774,7 +788,7 @@ impl App {
             if !self.room_for(1) {
                 return;
             }
-            let filler = Line { beside: true, wide: None, filler: true, deco: None, ..self.lines[at].like() };
+            let filler = Line { beside: true, wide: None, filler: true, ..self.fresh(at, self.lines.len()) };
             self.lines.insert(at + 1, filler);
         }
         self.lines[at].wide = Some(wide as u16);
@@ -1552,6 +1566,41 @@ mod tests {
         // At the very start there is nothing to join.
         s.place_caret(0, 0);
         assert!(!s.join_back());
+    }
+
+    #[test]
+    fn a_decoration_stays_in_the_part_it_was_put_in() {
+        // Three parts of a fixed height, a black pentagon in the first, and Enter.
+        let mut s = desk("A");
+        s.fix_width(88);
+        s.fix_height(80);
+        s.divide_line();
+        s.pick_line(0);
+        s.decorate(Shape::named("pentagon"));
+        s.set_ink(true);
+        s.break_line();
+        s.refresh();
+        assert_eq!(s.lines.len(), 6);
+        assert!(s.lines[0].deco.is_some() && s.lines[1..].iter().all(|l| l.deco.is_none() && !l.pen.invert));
+        let [x, y, w, h] = s.desk.spots[0].4.unwrap();
+        assert!(x + w <= 88 && y + h <= 80, "inside its part: {x} {y} {w} {h}");
+        // "+" and Enter in the middle of the words do not take it along either.
+        let mut s = desk("Bread and butter");
+        s.decorate(Shape::named("heart"));
+        s.divide_line();
+        assert!(s.lines[0].deco.is_some() && s.lines[1].deco.is_none());
+        let mut s = desk("Bread and butter");
+        s.decorate(Shape::named("heart"));
+        s.place_caret(0, 6);
+        s.break_line();
+        assert!(s.lines[0].deco.is_some() && s.lines[1].deco.is_none());
+        // Round two lines picked for it, one put between them is inside.
+        let mut s = desk("To\nName");
+        s.lines.iter_mut().for_each(|l| l.picked = true);
+        s.decorate(Shape::named("heart"));
+        s.place_caret(0, 2);
+        s.break_line();
+        assert!(s.lines.len() == 3 && s.lines.iter().all(|l| l.deco.is_some()));
     }
 
     #[test]
